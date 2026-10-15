@@ -1,0 +1,6 @@
+{
+  "name": "Cổng Thông Tin Nghiên Cứu Khoa Học - Khoa Khoa Học Giáo Dục",
+  "description": "Hệ thống thông tin nghiên cứu khoa học sinh viên Khoa Khoa học Giáo dục: giới thiệu khoa, hoạt động NCKH, khảo sát số liệu, văn bản biểu mẫu, tuyên dương thành tích, thư viện số đề tài, tin tức sự kiện và hỗ trợ sinh viên.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

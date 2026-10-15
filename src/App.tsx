@@ -1,0 +1,177 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { PageType, ResearchActivity, ResearchSurvey, AcademicDocument, ResearchThesis, NewsItem } from './types';
+import { 
+  INITIAL_ACTIVITIES, 
+  INITIAL_SURVEYS, 
+  INITIAL_DOCUMENTS, 
+  INITIAL_AWARDS, 
+  INITIAL_THESES, 
+  INITIAL_NEWS 
+} from './data/initialData';
+
+import { Header } from './components/Header';
+import { Footer } from './components/Footer';
+import { QuickSearchModal } from './components/QuickSearchModal';
+
+import { HomePage } from './pages/HomePage';
+import { ActivitiesPage } from './pages/ActivitiesPage';
+import { SurveysPage } from './pages/SurveysPage';
+import { DocumentsPage } from './pages/DocumentsPage';
+import { CommendationsPage } from './pages/CommendationsPage';
+import { LibraryPage } from './pages/LibraryPage';
+import { NewsPage } from './pages/NewsPage';
+import { ContactPage } from './pages/ContactPage';
+
+export default function App() {
+  const [currentPage, setCurrentPage] = useState<PageType>('home');
+  const [activities, setActivities] = useState<ResearchActivity[]>(INITIAL_ACTIVITIES);
+  const [surveys, setSurveys] = useState<ResearchSurvey[]>(INITIAL_SURVEYS);
+  const [documents, setDocuments] = useState<AcademicDocument[]>(INITIAL_DOCUMENTS);
+  const [awards] = useState(INITIAL_AWARDS);
+  const [theses, setTheses] = useState<ResearchThesis[]>(INITIAL_THESES);
+  const [news] = useState<NewsItem[]>(INITIAL_NEWS);
+
+  // Modals
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
+  const [isNewSurveyModalOpen, setIsNewSurveyModalOpen] = useState(false);
+
+  // Smooth scroll to top when changing pages
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [currentPage]);
+
+  // Keyboard shortcut Ctrl+K or Cmd+K for quick search
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setIsQuickSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const handleAddActivity = (newAct: ResearchActivity) => {
+    setActivities((prev) => [newAct, ...prev]);
+  };
+
+  const handleAddSurvey = (newSurvey: ResearchSurvey) => {
+    setSurveys((prev) => [newSurvey, ...prev]);
+  };
+
+  const handleAnswerSurvey = (surveyId: string) => {
+    setSurveys((prev) =>
+      prev.map((s) =>
+        s.id === surveyId ? { ...s, currentResponses: s.currentResponses + 1 } : s
+      )
+    );
+  };
+
+  const handleDownloadDocument = (docId: string) => {
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === docId ? { ...d, downloadCount: d.downloadCount + 1 } : d
+      )
+    );
+  };
+
+  const handleDownloadThesis = (thesisId: string) => {
+    setTheses((prev) =>
+      prev.map((t) =>
+        t.id === thesisId ? { ...t, downloads: t.downloads + 1 } : t
+      )
+    );
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-stone-50 text-slate-900 font-sans">
+      {/* Top Navigation */}
+      <Header
+        currentPage={currentPage}
+        onNavigate={setCurrentPage}
+        onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
+        onOpenNewSurveyModal={() => {
+          setCurrentPage('surveys');
+          setIsNewSurveyModalOpen(true);
+        }}
+      />
+
+      {/* Main Content Area */}
+      <main className="flex-1">
+        {currentPage === 'home' && (
+          <HomePage
+            onNavigate={setCurrentPage}
+            activities={activities}
+            documents={documents}
+            awards={awards}
+            news={news}
+          />
+        )}
+
+        {currentPage === 'activities' && (
+          <ActivitiesPage
+            activities={activities}
+            onAddActivity={handleAddActivity}
+          />
+        )}
+
+        {currentPage === 'surveys' && (
+          <SurveysPage
+            surveys={surveys}
+            onAddSurvey={handleAddSurvey}
+            onAnswerSurvey={handleAnswerSurvey}
+            isCreateModalOpen={isNewSurveyModalOpen}
+            setIsCreateModalOpen={setIsNewSurveyModalOpen}
+          />
+        )}
+
+        {currentPage === 'documents' && (
+          <DocumentsPage
+            documents={documents}
+            onDownloadDocument={handleDownloadDocument}
+          />
+        )}
+
+        {currentPage === 'commendations' && (
+          <CommendationsPage awards={awards} />
+        )}
+
+        {currentPage === 'library' && (
+          <LibraryPage
+            theses={theses}
+            onDownloadThesis={handleDownloadThesis}
+          />
+        )}
+
+        {currentPage === 'news' && (
+          <NewsPage news={news} />
+        )}
+
+        {currentPage === 'contact' && (
+          <ContactPage />
+        )}
+      </main>
+
+      {/* Global Quick Search Modal */}
+      <QuickSearchModal
+        isOpen={isQuickSearchOpen}
+        onClose={() => setIsQuickSearchOpen(false)}
+        onNavigate={setCurrentPage}
+        theses={theses}
+        documents={documents}
+        surveys={surveys}
+        news={news}
+        activities={activities}
+      />
+
+      {/* Footer */}
+      <Footer onNavigate={setCurrentPage} />
+    </div>
+  );
+}
