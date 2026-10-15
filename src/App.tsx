@@ -17,6 +17,7 @@ import {
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { QuickSearchModal } from './components/QuickSearchModal';
+import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
 
 import { HomePage } from './pages/HomePage';
 import { ActivitiesPage } from './pages/ActivitiesPage';
@@ -39,6 +40,7 @@ export default function App() {
   // Modals
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
   const [isNewSurveyModalOpen, setIsNewSurveyModalOpen] = useState(false);
+  const [isAuthTestModalOpen, setIsAuthTestModalOpen] = useState(false);
 
   // Smooth scroll to top when changing pages
   useEffect(() => {
@@ -100,6 +102,7 @@ export default function App() {
           setCurrentPage('surveys');
           setIsNewSurveyModalOpen(true);
         }}
+        onOpenAuthTestHarness={() => setIsAuthTestModalOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -168,6 +171,12 @@ export default function App() {
         surveys={surveys}
         news={news}
         activities={activities}
+      />
+
+      {/* Auth & Demographic Classification Test Harness Modal */}
+      <AuthTestHarnessModal
+        isOpen={isAuthTestModalOpen}
+        onClose={() => setIsAuthTestModalOpen(false)}
       />
 
       {/* Footer */}

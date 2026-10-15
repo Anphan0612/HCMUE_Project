@@ -11,7 +11,8 @@ import {
   Camera, 
   Newspaper, 
   PhoneCall, 
-  Home
+  Home,
+  ShieldCheck
 } from 'lucide-react';
 import { PageType } from '../types';
 
@@ -20,6 +21,7 @@ interface HeaderProps {
   onNavigate: (page: PageType) => void;
   onOpenQuickSearch: () => void;
   onOpenNewSurveyModal: () => void;
+  onOpenAuthTestHarness?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -27,6 +29,7 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate,
   onOpenQuickSearch,
   onOpenNewSurveyModal,
+  onOpenAuthTestHarness,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -109,6 +112,18 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Tìm kiếm</span>
             </button>
 
+            {onOpenAuthTestHarness && (
+              <button
+                onClick={onOpenAuthTestHarness}
+                className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-bold text-indigo-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs shrink-0"
+                title="Mở bảng kiểm thử xác thực sinh viên HCMUE"
+              >
+                <ShieldCheck className="w-4 h-4 text-indigo-950" />
+                <span className="hidden sm:inline">Test Xác Thực SV</span>
+                <span className="sm:hidden">Test SV</span>
+              </button>
+            )}
+
             <button
               onClick={onOpenNewSurveyModal}
               className="px-3.5 py-2 text-xs font-medium text-white bg-indigo-950 hover:bg-indigo-900 rounded-lg transition-colors whitespace-nowrap shadow-xs"
@@ -174,6 +189,21 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               );
             })}
+
+            {onOpenAuthTestHarness && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  onClick={() => {
+                    onOpenAuthTestHarness();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-lg text-indigo-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-xs"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Mở Bảng Test Xác Thực SV (Option A, B, C, E)</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
