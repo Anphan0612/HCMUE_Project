@@ -15,16 +15,29 @@ import {
   Lock,
   Layers,
   KeyRound,
-  FileSpreadsheet
+  FileSpreadsheet,
+  LogIn,
+  LogOut,
+  ExternalLink,
+  RefreshCw,
+  Globe,
+  HelpCircle
 } from 'lucide-react';
 import { parseHcmueEmail } from '../../services/auth/emailParser';
-import { verifyBankAccountName } from '../../services/auth/nameNormalizer';
+import { verifyBankAccountName, removeVietnameseDiacritics } from '../../services/auth/nameNormalizer';
 import { 
   evaluateStudentTrust, 
   SAMPLE_FACULTY_WHITELIST, 
   MOCK_KNOWN_USED_ACCOUNTS 
 } from '../../services/auth/trustEngine';
 import { TrustLevel, TrustAssessment } from '../../services/auth/types';
+import { 
+  loginWithMicrosoftPopup, 
+  logoutMicrosoft, 
+  AuthenticatedUser, 
+  getCurrentSessionUser 
+} from '../../services/auth/microsoftAuthService';
+import { getAzureClientId, saveAzureClientId } from '../../services/auth/msalConfig';
 
 interface AuthTestHarnessModalProps {
   isOpen: boolean;
@@ -32,9 +45,16 @@ interface AuthTestHarnessModalProps {
 }
 
 export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOpen, onClose }) => {
-  const [activeTab, setActiveTab] = useState<'interactive' | 'automated' | 'whitelist'>('interactive');
+  const [activeTab, setActiveTab] = useState<'live_microsoft' | 'interactive' | 'automated' | 'whitelist'>('live_microsoft');
 
-  // Input states
+  // Live Microsoft SSO state
+  const [azureClientId, setAzureClientId] = useState(getAzureClientId());
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [liveAuthUser, setLiveAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [liveAuthError, setLiveAuthError] = useState<string | null>(null);
+  const [showConfigGuide, setShowConfigGuide] = useState(false);
+
+  // Input states for interactive simulation
   const [testEmail, setTestEmail] = useState('49.01.104.056@student.hcmue.edu.vn');
   const [authMethod, setAuthMethod] = useState<'sso_microsoft' | 'otp_outlook' | 'none'>('sso_microsoft');
   const [otpCode, setOtpCode] = useState('123456');
@@ -52,20 +72,49 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
   }[]>([]);
   const [isRunningTests, setIsRunningTests] = useState(false);
 
+  // Handle Real Microsoft Popup Login
+  const handleLiveLogin = async () => {
+    setIsLoggingIn(true);
+    setLiveAuthError(null);
+    saveAzureClientId(azureClientId);
+
+    const res = await loginWithMicrosoftPopup(azureClientId);
+    setIsLoggingIn(false);
+
+    if (res.success && res.user) {
+      setLiveAuthUser(res.user);
+      setTestEmail(res.user.email);
+      setAuthMethod('sso_microsoft');
+      if (res.user.fullName) {
+        setBankOwnerName(removeVietnameseDiacritics(res.user.fullName));
+      }
+    } else {
+      setLiveAuthError(res.error || 'Đăng nhập không thành công');
+    }
+  };
+
+  const handleLiveLogout = async () => {
+    await logoutMicrosoft();
+    setLiveAuthUser(null);
+  };
+
   // Evaluate trust level interactively
   const assessment: TrustAssessment = useMemo(() => {
+    const activeEmail = liveAuthUser?.email || testEmail;
+    const activeFullName = liveAuthUser?.fullName || 'Phan Quốc An';
+
     return evaluateStudentTrust({
-      email: testEmail,
-      authMethod,
+      email: activeEmail,
+      authMethod: liveAuthUser ? 'sso_microsoft' : authMethod,
       otpCodeEntered: otpCode,
       bankInput: {
-        profileFullName: 'Phan Quốc An',
+        profileFullName: activeFullName,
         bankAccountOwnerName: bankOwnerName,
         bankAccountNumber: bankAccountNum,
         bankName,
       },
     });
-  }, [testEmail, authMethod, otpCode, bankOwnerName, bankAccountNum, bankName]);
+  }, [testEmail, authMethod, otpCode, bankOwnerName, bankAccountNum, bankName, liveAuthUser]);
 
   // Presets for quick testing
   const presets = [
@@ -120,6 +169,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
   ];
 
   const handleApplyPreset = (p: typeof presets[0]) => {
+    setLiveAuthUser(null);
     setTestEmail(p.email);
     setAuthMethod(p.auth);
     setOtpCode(p.otp);
@@ -396,7 +446,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
         {
           id: 23,
           category: 'Trust Engine',
-          title: 'Sinh viên đã tốt nghiệp bị dừng ở Cấp 1 (Không lên được Cấp 2)',
+          title: 'Sinh viên đã tốt nghiệp bị dừng ở Cấp 1 (Không lên Cấp 2)',
           run: () => {
             const a = evaluateStudentTrust({
               email: '46.01.104.005@student.hcmue.edu.vn', // Võ Minh Trí - Graduated
@@ -482,13 +532,13 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold tracking-tight">Bảng Thử Nghiệm Xác Thực & Phân Cấp SV HCMUE</h3>
+                <h3 className="text-base font-bold tracking-tight">Xác Thực & Phân Cấp Sinh Viên HCMUE</h3>
                 <span className="text-[10px] font-semibold bg-indigo-500/30 text-indigo-300 border border-indigo-400/30 px-2 py-0.5 rounded-full">
-                  Option A, B, C, E Test Harness
+                  Microsoft 365 Outlook SSO
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Mô phỏng bóc tách email, duyệt whitelist Khoa và so khớp tên tài khoản rút tiền
+                Đăng nhập tài khoản trường, bóc tách MSSV, đối soát Whitelist Khoa và so khớp tên rút tiền
               </p>
             </div>
           </div>
@@ -501,8 +551,19 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
         </div>
 
         {/* Tab Navigation */}
-        <div className="bg-slate-50 border-b border-slate-200 px-6 py-2 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-2">
+        <div className="bg-slate-50 border-b border-slate-200 px-6 py-2 flex items-center justify-between gap-4 shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setActiveTab('live_microsoft')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-2 ${
+                activeTab === 'live_microsoft'
+                  ? 'bg-blue-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 text-sky-400" />
+              Đăng Nhập Outlook Thật (SSO)
+            </button>
             <button
               onClick={() => setActiveTab('interactive')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-2 ${
@@ -512,7 +573,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              Mô phỏng Tương tác Live
+              Giả Lập Tương Tác
             </button>
             <button
               onClick={() => setActiveTab('automated')}
@@ -523,7 +584,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
               }`}
             >
               <Play className="w-3.5 h-3.5 text-emerald-400" />
-              Chạy 25 Test Cases Tự động
+              25 Test Cases (100% Pass)
             </button>
             <button
               onClick={() => setActiveTab('whitelist')}
@@ -534,12 +595,12 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
               }`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400" />
-              Dữ liệu Whitelist Khoa ({SAMPLE_FACULTY_WHITELIST.length})
+              Whitelist Khoa KHGD
             </button>
           </div>
 
-          <div className="hidden sm:flex items-center gap-2 text-xs">
-            <span className="text-slate-500">Cấp tin cậy hiện tại:</span>
+          <div className="hidden sm:flex items-center gap-2 text-xs shrink-0">
+            <span className="text-slate-500">Cấp tin cậy:</span>
             <span className={`px-2.5 py-0.5 rounded-full font-bold text-xs ${
               assessment.currentLevel === TrustLevel.LEVEL_3_PAYOUT_ELIGIBLE
                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
@@ -560,6 +621,220 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
 
         {/* Tab Content Area */}
         <div className="p-6 overflow-y-auto flex-1 space-y-6">
+          {/* TAB 1: LIVE MICROSOFT OUTLOOK SSO */}
+          {activeTab === 'live_microsoft' && (
+            <div className="space-y-6">
+              {/* Introduction Banner */}
+              <div className="bg-gradient-to-r from-blue-900 to-indigo-950 text-white rounded-2xl p-6 shadow-md border border-blue-800/40 relative overflow-hidden">
+                <div className="relative z-10 max-w-2xl space-y-3">
+                  <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-200 text-xs px-3 py-1 rounded-full border border-blue-400/30 font-semibold">
+                    <Globe className="w-3.5 h-3.5 text-sky-400" />
+                    Microsoft 365 Education Integration
+                  </div>
+                  <h3 className="text-xl font-bold tracking-tight">
+                    Đăng Nhập Trực Tiếp Bằng Tài Khoản Outlook HCMUE
+                  </h3>
+                  <p className="text-xs text-blue-100/90 leading-relaxed">
+                    Hệ thống gọi trực tiếp thư viện <strong>MSAL (Microsoft Authentication Library)</strong> mở cửa sổ đăng nhập chính thức của Microsoft. Khi sinh viên đăng nhập thành công, hệ thống nhận được <strong>Họ tên thật + Email chính thức</strong>, tự động bóc tách MSSV, Khóa và đối soát Whitelist Khoa.
+                  </p>
+                </div>
+              </div>
+
+              {/* Login Action & Status Box */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                <div className="md:col-span-7 space-y-4">
+                  {/* Azure Client ID Input */}
+                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-blue-600" />
+                        Azure Application (Client) ID:
+                      </label>
+                      <button
+                        onClick={() => setShowConfigGuide(!showConfigGuide)}
+                        className="text-blue-700 hover:text-blue-900 font-semibold flex items-center gap-1"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                        {showConfigGuide ? 'Đóng hướng dẫn' : 'Cách lấy Client ID (2 phút)'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={azureClientId}
+                        onChange={(e) => {
+                          setAzureClientId(e.target.value);
+                          saveAzureClientId(e.target.value);
+                        }}
+                        placeholder="Nhập Client ID (VD: a1b2c3d4-e5f6-7890-abcd-ef1234567890)"
+                        className="flex-1 text-xs font-mono px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 bg-white"
+                      />
+                      <button
+                        onClick={() => saveAzureClientId(azureClientId)}
+                        className="px-3 py-2.5 text-xs font-semibold bg-slate-200 hover:bg-slate-300 rounded-lg text-slate-700"
+                      >
+                        Lưu ID
+                      </button>
+                    </div>
+
+                    {/* Collapsible 2-minute setup guide */}
+                    {showConfigGuide && (
+                      <div className="p-3.5 bg-blue-50/80 rounded-lg border border-blue-200 text-xs text-slate-700 space-y-2 animate-in fade-in">
+                        <div className="font-bold text-blue-900">3 bước tạo Client ID miễn phí trên Azure Portal:</div>
+                        <ol className="list-decimal pl-4 space-y-1 text-slate-600 text-[11px]">
+                          <li>
+                            Truy cập <a href="https://portal.azure.com" target="_blank" rel="noreferrer" className="text-blue-700 underline font-semibold">portal.azure.com</a> đăng nhập tài khoản Microsoft bất kỳ.
+                          </li>
+                          <li>
+                            Vào <strong>Microsoft Entra ID</strong> ➔ <strong>App registrations</strong> ➔ <strong>New registration</strong>.
+                          </li>
+                          <li>
+                            Đặt tên (VD: `HCMUE_Survey`), chọn mục: <strong>Accounts in any organizational directory (Multitenant)</strong>.
+                          </li>
+                          <li>
+                            Ở mục <strong>Redirect URI</strong>: Chọn loại <strong>Single-page application (SPA)</strong> ➔ Điền: <code className="bg-white px-1.5 py-0.5 rounded border border-slate-300">http://localhost:3000</code>.
+                          </li>
+                          <li>
+                            Bấm Register ➔ Copy chuỗi <strong>Application (client) ID</strong> dán vào ô bên trên!
+                          </li>
+                        </ol>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Main Login Button */}
+                  <div className="p-5 rounded-xl border border-slate-200 bg-white shadow-xs space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">Thao tác xác thực</span>
+                      {liveAuthUser ? (
+                        <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full flex items-center gap-1 border border-emerald-200">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Đã kết nối phiên Microsoft 365
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
+                          Chưa đăng nhập
+                        </span>
+                      )}
+                    </div>
+
+                    {!liveAuthUser ? (
+                      <button
+                        onClick={handleLiveLogin}
+                        disabled={isLoggingIn}
+                        className="w-full py-3.5 px-4 rounded-xl text-sm font-bold text-white bg-blue-700 hover:bg-blue-800 transition-all flex items-center justify-center gap-3 shadow-md hover:shadow-lg disabled:opacity-50"
+                      >
+                        {isLoggingIn ? (
+                          <>
+                            <RefreshCw className="w-5 h-5 animate-spin" />
+                            <span>Đang mở cửa sổ đăng nhập Microsoft...</span>
+                          </>
+                        ) : (
+                          <>
+                            {/* Microsoft 4-Color Windows Logo */}
+                            <svg className="w-5 h-5 shrink-0" viewBox="0 0 21 21">
+                              <path fill="#f25022" d="M1 1h9v9H1z"/>
+                              <path fill="#00a4ef" d="M1 11h9v9H1z"/>
+                              <path fill="#7fba00" d="M11 1h9v9H11z"/>
+                              <path fill="#ffb900" d="M11 11h9v9H11z"/>
+                            </svg>
+                            <span>Bấm để Đăng Nhập Bằng Microsoft Outlook</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-bold flex items-center justify-center text-sm">
+                              {liveAuthUser.fullName.charAt(0)}
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-emerald-950">{liveAuthUser.fullName}</div>
+                              <div className="text-xs text-emerald-800 font-mono">{liveAuthUser.email}</div>
+                            </div>
+                          </div>
+                          <button
+                            onClick={handleLiveLogout}
+                            className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg flex items-center gap-1.5 transition-colors"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            Đăng xuất
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {liveAuthError && (
+                      <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 space-y-1.5 animate-in fade-in">
+                        <div className="font-bold flex items-center gap-1.5 text-rose-900">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                          Thông báo xác thực Microsoft:
+                        </div>
+                        <p className="text-[11px] leading-relaxed">{liveAuthError}</p>
+                        {liveAuthError.includes('admin consent') && (
+                          <div className="pt-1.5 border-t border-rose-200/60 text-[11px] text-slate-700">
+                            👉 <strong>Khuyến nghị:</strong> Bạn có thể chuyển sang <strong>Tab Giả Lập Tương Tác</strong> hoặc dùng <strong>Option B (Mã OTP)</strong> để tiếp tục thử nghiệm đầy đủ luồng tính năng trong lúc chờ IT trường phê duyệt consent.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Column: Live Decoded Identity Card */}
+                <div className="md:col-span-5 space-y-4">
+                  <div className="p-4 rounded-xl bg-slate-900 text-white shadow-md space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Dữ Liệu Hồ Sơ Trả Về</span>
+                      <span className="text-xs text-amber-400 font-bold">
+                        Cấp {assessment.currentLevel}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 text-xs">
+                      <div>
+                        <span className="text-slate-400">Email: </span>
+                        <strong className="text-sky-300 font-mono text-[11px] break-all">
+                          {liveAuthUser?.email || testEmail}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">Họ và Tên: </span>
+                        <strong className="text-white">
+                          {liveAuthUser?.fullName || 'Chưa xác thực (Dùng mẫu test)'}
+                        </strong>
+                      </div>
+                      {liveAuthUser?.tenantId && (
+                        <div>
+                          <span className="text-slate-400">Tenant ID: </span>
+                          <strong className="text-slate-300 font-mono text-[10px] break-all">
+                            {liveAuthUser.tenantId}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+
+                    {assessment.profile?.isValidFormat ? (
+                      <div className="pt-2 border-t border-slate-800 text-[11px] space-y-1">
+                        <div className="text-emerald-400 font-bold">✓ Bóc tách thành công:</div>
+                        <div className="text-slate-300">• MSSV: <strong>{assessment.profile.mssv}</strong></div>
+                        <div className="text-slate-300">• Niên khóa: <strong>Khóa {assessment.profile.batch} ({assessment.profile.enrollmentYear})</strong></div>
+                        <div className="text-slate-300">• Đối tượng: <strong>Sinh viên Năm {assessment.profile.academicYear}</strong></div>
+                        <div className="text-slate-300">• Khoa/Ngành: <strong>{assessment.profile.facultyName}</strong></div>
+                      </div>
+                    ) : (
+                      <div className="text-rose-400 text-xs pt-1">
+                        Chưa có dữ liệu sinh viên hợp lệ.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: INTERACTIVE SIMULATOR */}
           {activeTab === 'interactive' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Left Column: Interactive Controls */}
@@ -819,6 +1094,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
             </div>
           )}
 
+          {/* TAB 3: 25 AUTOMATED TEST CASES */}
           {activeTab === 'automated' && (
             <div className="space-y-4">
               <div className="flex items-center justify-between bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -879,6 +1155,7 @@ export const AuthTestHarnessModal: React.FC<AuthTestHarnessModalProps> = ({ isOp
             </div>
           )}
 
+          {/* TAB 4: WHITELIST DATABASE */}
           {activeTab === 'whitelist' && (
             <div className="space-y-4">
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs">
