@@ -13,11 +13,13 @@ server/target/
 *.jar
 *.war
 
-# IntelliJ IDEA & IDEs
+# IntelliJ IDEA, VS Code & IDEs
 .idea/
+.vscode/
 *.iml
 *.iws
 *.ipr
+*.pdf
 
 # Local backend credentials
 server/**/application-local.yml
