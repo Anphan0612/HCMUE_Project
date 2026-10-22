@@ -5,9 +5,9 @@ services:
     container_name: hcmue-postgres
     restart: always
     environment:
-      POSTGRES_DB: hcmue_nckh
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: ${DB_NAME:-hcmue_nckh}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgrespassword}
     ports:
       - "5432:5432"
     volumes:
@@ -31,10 +31,10 @@ services:
     environment:
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: hcmue_nckh
-      DB_USER: postgres
-      DB_PASSWORD: postgrespassword
-      JWT_SECRET: 4c8b65287f32468d9018442a8b321a99f187a275468b1919875e5b61e05e38d7
+      DB_NAME: ${DB_NAME:-hcmue_nckh}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgrespassword}
+      JWT_SECRET: ${JWT_SECRET}
       SPRING_PROFILES_ACTIVE: prod
     ports:
       - "8080:8080"

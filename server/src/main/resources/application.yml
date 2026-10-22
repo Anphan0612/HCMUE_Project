@@ -13,7 +13,7 @@ server:
 # App Custom Properties
 app:
   jwt:
-    secret: ${JWT_SECRET:4c8b65287f32468d9018442a8b321a99f187a275468b1919875e5b61e05e38d7}
+    secret: ${JWT_SECRET:dev_dummy_jwt_secret_key_for_local_testing_only_do_not_use_in_production_123456}
     expiration-ms: 86400000 # 24h
   otp:
     expiration-minutes: 5

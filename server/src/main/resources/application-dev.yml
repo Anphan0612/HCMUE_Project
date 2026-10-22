@@ -19,16 +19,16 @@ spring:
   flyway:
     enabled: false # Dev mode uses JPA create-drop with initial seed
   mail:
-    host: ${SPRING_MAIL_HOST:smtp.office365.com}
-    port: ${SPRING_MAIL_PORT:587}
+    host: ${SPRING_MAIL_HOST:localhost}
+    port: ${SPRING_MAIL_PORT:1025}
     username: ${SPRING_MAIL_USERNAME:}
     password: ${SPRING_MAIL_PASSWORD:}
     properties:
       mail:
         smtp:
-          auth: true
+          auth: false
           starttls:
-            enable: true
+            enable: false
 
 logging:
   level:
