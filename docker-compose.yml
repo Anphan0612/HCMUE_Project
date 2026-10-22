@@ -1,0 +1,43 @@
+services:
+  # Database PostgreSQL 16
+  postgres:
+    image: postgres:16-alpine
+    container_name: hcmue-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: hcmue_nckh
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hcmue_nckh"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Backend Spring Boot Service
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: hcmue-backend
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: hcmue_nckh
+      DB_USER: postgres
+      DB_PASSWORD: postgrespassword
+      JWT_SECRET: 4c8b65287f32468d9018442a8b321a99f187a275468b1919875e5b61e05e38d7
+      SPRING_PROFILES_ACTIVE: prod
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:

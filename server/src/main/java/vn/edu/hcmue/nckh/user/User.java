@@ -1,0 +1,75 @@
+package vn.edu.hcmue.nckh.user;
+
+import jakarta.persistence.*;
+import java.time.Instant;
+
+@Entity
+@Table(name = "users")
+public class User {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, unique = true)
+    private String email;
+
+    @Column(nullable = false)
+    private String fullName;
+
+    private String mssv;
+    private Integer batch;
+    private Integer academicYear;
+    private String facultyName;
+
+    @Column(nullable = false)
+    private String role = "STUDENT";
+
+    @Column(nullable = false)
+    private Integer trustLevel = 0;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt = Instant.now();
+
+    @Column(nullable = false)
+    private Instant updatedAt = Instant.now();
+
+    public User() {}
+
+    public User(String email, String fullName, String mssv, Integer batch, Integer academicYear, String facultyName) {
+        this.email = email;
+        this.fullName = fullName;
+        this.mssv = mssv;
+        this.batch = batch;
+        this.academicYear = academicYear;
+        this.facultyName = facultyName;
+        this.role = "STUDENT";
+        this.trustLevel = 1;
+        this.createdAt = Instant.now();
+        this.updatedAt = Instant.now();
+    }
+
+    // Getters and Setters
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
+    public String getEmail() { return email; }
+    public void setEmail(String email) { this.email = email; }
+    public String getFullName() { return fullName; }
+    public void setFullName(String fullName) { this.fullName = fullName; }
+    public String getMssv() { return mssv; }
+    public void setMssv(String mssv) { this.mssv = mssv; }
+    public Integer getBatch() { return batch; }
+    public void setBatch(Integer batch) { this.batch = batch; }
+    public Integer getAcademicYear() { return academicYear; }
+    public void setAcademicYear(Integer academicYear) { this.academicYear = academicYear; }
+    public String getFacultyName() { return facultyName; }
+    public void setFacultyName(String facultyName) { this.facultyName = facultyName; }
+    public String getRole() { return role; }
+    public void setRole(String role) { this.role = role; }
+    public Integer getTrustLevel() { return trustLevel; }
+    public void setTrustLevel(Integer trustLevel) { this.trustLevel = trustLevel; }
+    public Instant getCreatedAt() { return createdAt; }
+    public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+}
