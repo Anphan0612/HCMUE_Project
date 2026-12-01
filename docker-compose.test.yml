@@ -1,0 +1,35 @@
+# Disposable integration-test stack: no ports or persistent DB volume.
+name: hcmue-test
+
+services:
+  postgres:
+    image: postgres:16.13-alpine
+    environment:
+      POSTGRES_DB: hcmue_ci
+      POSTGRES_USER: hcmue_ci
+      POSTGRES_PASSWORD: ci-only-never-use-outside-tests
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hcmue_ci -d hcmue_ci"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  tests:
+    image: maven:3.9.12-eclipse-temurin-21-alpine
+    working_dir: /workspace
+    volumes:
+      - ./server:/workspace
+      - maven-cache:/root/.m2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_NAME: hcmue_ci
+      DB_USER: hcmue_ci
+      DB_PASSWORD: ci-only-never-use-outside-tests
+      JWT_SECRET: ci-only-test-jwt-key-not-a-deployment-secret-123456789
+    command: ["mvn", "--batch-mode", "--no-transfer-progress", "verify", "-Ppostgres-it"]
+volumes:
+  maven-cache:

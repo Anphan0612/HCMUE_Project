@@ -28,11 +28,9 @@ export const createMsalConfig = (clientId: string): Configuration => ({
     authority: 'https://login.microsoftonline.com/organizations',
     redirectUri: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000',
     postLogoutRedirectUri: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000',
-    navigateToLoginRequestUrl: false,
   },
   cache: {
     cacheLocation: 'sessionStorage',
-    storeAuthStateInCookie: false,
   },
 });
 

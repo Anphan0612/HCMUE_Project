@@ -37,7 +37,8 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/h2-console/**",
-                                "/actuator/**"
+                                "/actuator/health",
+                                                                "/actuator/health/**"
                         ).permitAll()
                         .anyRequest().authenticated()
                 )

@@ -1,0 +1,8 @@
+# Bind only to loopback. An authenticated HTTPS reverse proxy is required;
+# do not expose this port directly or deploy before the security gates pass.
+services:
+  web:
+    environment:
+      PUBLIC_SCHEME: https
+    ports:
+      - "127.0.0.1:3100:8080"
