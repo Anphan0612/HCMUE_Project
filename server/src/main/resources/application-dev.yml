@@ -1,23 +1,4 @@
 spring:
-  datasource:
-    url: jdbc:h2:mem:nckhdb;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE
-    driverClassName: org.h2.Driver
-    username: sa
-    password: 
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
-  jpa:
-    database-platform: org.hibernate.dialect.H2Dialect
-    hibernate:
-      ddl-auto: create-drop
-    show-sql: true
-    properties:
-      hibernate:
-        format_sql: true
-  flyway:
-    enabled: false # Dev mode uses JPA create-drop with initial seed
   mail:
     host: ${SPRING_MAIL_HOST:localhost}
     port: ${SPRING_MAIL_PORT:1025}
@@ -26,11 +7,11 @@ spring:
     properties:
       mail:
         smtp:
-          auth: false
+          auth: ${SPRING_MAIL_SMTP_AUTH:false}
           starttls:
-            enable: false
+            enable: ${SPRING_MAIL_SMTP_STARTTLS:false}
 
 logging:
   level:
-    vn.edu.hcmue.nckh: DEBUG
+    vn.edu.hcmue.nckh: INFO
     org.springframework.security: INFO

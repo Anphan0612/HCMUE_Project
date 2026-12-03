@@ -1,0 +1,994 @@
+{
+  "repository": "Anphan0612/HCMUE_Project",
+  "issues": {
+    "E01": {
+      "number": 1,
+      "id": "I_kwDOVKxZDs8AAAABdMcuHA",
+      "databaseId": 6254177820,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/1",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIKw"
+    },
+    "E02": {
+      "number": 2,
+      "id": "I_kwDOVKxZDs8AAAABdMcuyw",
+      "databaseId": 6254177995,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/2",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuILI"
+    },
+    "E03": {
+      "number": 3,
+      "id": "I_kwDOVKxZDs8AAAABdMcvRw",
+      "databaseId": 6254178119,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/3",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIME"
+    },
+    "E04": {
+      "number": 4,
+      "id": "I_kwDOVKxZDs8AAAABdMcvsw",
+      "databaseId": 6254178227,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/4",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuINU"
+    },
+    "E05": {
+      "number": 5,
+      "id": "I_kwDOVKxZDs8AAAABdMcwFw",
+      "databaseId": 6254178327,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/5",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIio"
+    },
+    "E06": {
+      "number": 6,
+      "id": "I_kwDOVKxZDs8AAAABdMcwew",
+      "databaseId": 6254178427,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/6",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIj0"
+    },
+    "E07": {
+      "number": 7,
+      "id": "I_kwDOVKxZDs8AAAABdMcwww",
+      "databaseId": 6254178499,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/7",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIlE"
+    },
+    "E08": {
+      "number": 8,
+      "id": "I_kwDOVKxZDs8AAAABdMcxMA",
+      "databaseId": 6254178608,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/8",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuI-Y"
+    },
+    "S1-01": {
+      "number": 9,
+      "id": "I_kwDOVKxZDs8AAAABdMcyLw",
+      "databaseId": 6254178863,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/9",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIL8"
+    },
+    "S1-02": {
+      "number": 10,
+      "id": "I_kwDOVKxZDs8AAAABdMcy4A",
+      "databaseId": 6254179040,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/10",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIMQ"
+    },
+    "S1-03": {
+      "number": 11,
+      "id": "I_kwDOVKxZDs8AAAABdMczaQ",
+      "databaseId": 6254179177,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/11",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIMk"
+    },
+    "S1-04": {
+      "number": 12,
+      "id": "I_kwDOVKxZDs8AAAABdMc0BA",
+      "databaseId": 6254179332,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/12",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuINA"
+    },
+    "S1-05": {
+      "number": 13,
+      "id": "I_kwDOVKxZDs8AAAABdMc01g",
+      "databaseId": 6254179542,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/13",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIM0"
+    },
+    "S1-06": {
+      "number": 14,
+      "id": "I_kwDOVKxZDs8AAAABdMc1Zg",
+      "databaseId": 6254179686,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/14",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuINs"
+    },
+    "S1-07": {
+      "number": 15,
+      "id": "I_kwDOVKxZDs8AAAABdMc2Aw",
+      "databaseId": 6254179843,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/15",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIOY"
+    },
+    "S1-08": {
+      "number": 16,
+      "id": "I_kwDOVKxZDs8AAAABdMc2lQ",
+      "databaseId": 6254179989,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/16",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPU"
+    },
+    "S2-01": {
+      "number": 17,
+      "id": "I_kwDOVKxZDs8AAAABdMc3vA",
+      "databaseId": 6254180284,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/17",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuINM"
+    },
+    "S2-02": {
+      "number": 18,
+      "id": "I_kwDOVKxZDs8AAAABdMc4jA",
+      "databaseId": 6254180492,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/18",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuINg"
+    },
+    "S2-03": {
+      "number": 19,
+      "id": "I_kwDOVKxZDs8AAAABdMc5JQ",
+      "databaseId": 6254180645,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/19",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIN8"
+    },
+    "S2-04": {
+      "number": 20,
+      "id": "I_kwDOVKxZDs8AAAABdMc52w",
+      "databaseId": 6254180827,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/20",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIOU"
+    },
+    "S2-05": {
+      "number": 21,
+      "id": "I_kwDOVKxZDs8AAAABdMc6fQ",
+      "databaseId": 6254180989,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/21",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuImQ"
+    },
+    "S2-06": {
+      "number": 22,
+      "id": "I_kwDOVKxZDs8AAAABdMc7CQ",
+      "databaseId": 6254181129,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/22",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuI_Y"
+    },
+    "S3-01": {
+      "number": 23,
+      "id": "I_kwDOVKxZDs8AAAABdMc8CA",
+      "databaseId": 6254181384,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/23",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIOI"
+    },
+    "S3-02": {
+      "number": 24,
+      "id": "I_kwDOVKxZDs8AAAABdMc8uw",
+      "databaseId": 6254181563,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/24",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIjg"
+    },
+    "S3-03": {
+      "number": 25,
+      "id": "I_kwDOVKxZDs8AAAABdMc9Rw",
+      "databaseId": 6254181703,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/25",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIOs"
+    },
+    "S3-04": {
+      "number": 26,
+      "id": "I_kwDOVKxZDs8AAAABdMc-OA",
+      "databaseId": 6254181944,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/26",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPA"
+    },
+    "S3-05": {
+      "number": 27,
+      "id": "I_kwDOVKxZDs8AAAABdMc--Q",
+      "databaseId": 6254182137,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/27",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPQ"
+    },
+    "S3-06": {
+      "number": 28,
+      "id": "I_kwDOVKxZDs8AAAABdMc_vQ",
+      "databaseId": 6254182333,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/28",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPg"
+    },
+    "S4-01": {
+      "number": 29,
+      "id": "I_kwDOVKxZDs8AAAABdMdJRQ",
+      "databaseId": 6254184773,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/29",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIO4"
+    },
+    "S4-02": {
+      "number": 30,
+      "id": "I_kwDOVKxZDs8AAAABdMdKbQ",
+      "databaseId": 6254185069,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/30",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPM"
+    },
+    "S4-03": {
+      "number": 31,
+      "id": "I_kwDOVKxZDs8AAAABdMdLWg",
+      "databaseId": 6254185306,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/31",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPw"
+    },
+    "S4-04": {
+      "number": 32,
+      "id": "I_kwDOVKxZDs8AAAABdMdMfg",
+      "databaseId": 6254185598,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/32",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIkE"
+    },
+    "S4-05": {
+      "number": 33,
+      "id": "I_kwDOVKxZDs8AAAABdMdNjw",
+      "databaseId": 6254185871,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/33",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIQQ"
+    },
+    "S4-06": {
+      "number": 34,
+      "id": "I_kwDOVKxZDs8AAAABdMdOwg",
+      "databaseId": 6254186178,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/34",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIQY"
+    },
+    "S5-01": {
+      "number": 35,
+      "id": "I_kwDOVKxZDs8AAAABdMdQ2g",
+      "databaseId": 6254186714,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/35",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIkk"
+    },
+    "S5-02": {
+      "number": 36,
+      "id": "I_kwDOVKxZDs8AAAABdMdSFw",
+      "databaseId": 6254187031,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/36",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIl8"
+    },
+    "S5-03": {
+      "number": 37,
+      "id": "I_kwDOVKxZDs8AAAABdMdS_g",
+      "databaseId": 6254187262,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/37",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIk4"
+    },
+    "S5-04": {
+      "number": 38,
+      "id": "I_kwDOVKxZDs8AAAABdMdT3Q",
+      "databaseId": 6254187485,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/38",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIlA"
+    },
+    "S5-05": {
+      "number": 39,
+      "id": "I_kwDOVKxZDs8AAAABdMdU0A",
+      "databaseId": 6254187728,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/39",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIlQ"
+    },
+    "S5-06": {
+      "number": 40,
+      "id": "I_kwDOVKxZDs8AAAABdMdVug",
+      "databaseId": 6254187962,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/40",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJAI"
+    },
+    "S5-07": {
+      "number": 41,
+      "id": "I_kwDOVKxZDs8AAAABdMdWdg",
+      "databaseId": 6254188150,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/41",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIPs"
+    },
+    "S6-01": {
+      "number": 42,
+      "id": "I_kwDOVKxZDs8AAAABdMdYcQ",
+      "databaseId": 6254188657,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/42",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuImo"
+    },
+    "S6-02": {
+      "number": 43,
+      "id": "I_kwDOVKxZDs8AAAABdMdZhA",
+      "databaseId": 6254188932,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/43",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIm4"
+    },
+    "S6-03": {
+      "number": 44,
+      "id": "I_kwDOVKxZDs8AAAABdMdapQ",
+      "databaseId": 6254189221,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/44",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuImg"
+    },
+    "S6-04": {
+      "number": 45,
+      "id": "I_kwDOVKxZDs8AAAABdMdbtw",
+      "databaseId": 6254189495,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/45",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIlc"
+    },
+    "S6-05": {
+      "number": 46,
+      "id": "I_kwDOVKxZDs8AAAABdMdctg",
+      "databaseId": 6254189750,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/46",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIm0"
+    },
+    "S6-06": {
+      "number": 47,
+      "id": "I_kwDOVKxZDs8AAAABdMddZA",
+      "databaseId": 6254189924,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/47",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJAQ"
+    },
+    "S6-07": {
+      "number": 48,
+      "id": "I_kwDOVKxZDs8AAAABdMdd7g",
+      "databaseId": 6254190062,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/48",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuIQE"
+    },
+    "S7-01": {
+      "number": 49,
+      "id": "I_kwDOVKxZDs8AAAABdMdfLw",
+      "databaseId": 6254190383,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/49",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJAg"
+    },
+    "S7-02": {
+      "number": 50,
+      "id": "I_kwDOVKxZDs8AAAABdMdf3Q",
+      "databaseId": 6254190557,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/50",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJAo"
+    },
+    "S7-03": {
+      "number": 51,
+      "id": "I_kwDOVKxZDs8AAAABdMdgiw",
+      "databaseId": 6254190731,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/51",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJA4"
+    },
+    "S7-04": {
+      "number": 52,
+      "id": "I_kwDOVKxZDs8AAAABdMdhFA",
+      "databaseId": 6254190868,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/52",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJBI"
+    },
+    "S7-05": {
+      "number": 53,
+      "id": "I_kwDOVKxZDs8AAAABdMdhwQ",
+      "databaseId": 6254191041,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/53",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJBY"
+    },
+    "S7-06": {
+      "number": 54,
+      "id": "I_kwDOVKxZDs8AAAABdMdiTw",
+      "databaseId": 6254191183,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/54",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJBs"
+    },
+    "S7-07": {
+      "number": 55,
+      "id": "I_kwDOVKxZDs8AAAABdMdi-A",
+      "databaseId": 6254191352,
+      "url": "https://github.com/Anphan0612/HCMUE_Project/issues/55",
+      "projectItemId": "PVTI_lAHOCul07c4BqjprzhGuJCA"
+    }
+  },
+  "milestones": {
+    "M0": {
+      "number": 1,
+      "title": "M0 — POC khả thi",
+      "url": "https://github.com/Anphan0612/HCMUE_Project/milestone/1"
+    },
+    "M1": {
+      "number": 2,
+      "title": "M1 — Core MVP nội bộ",
+      "url": "https://github.com/Anphan0612/HCMUE_Project/milestone/2"
+    },
+    "M2": {
+      "number": 3,
+      "title": "M2 — Release candidate",
+      "url": "https://github.com/Anphan0612/HCMUE_Project/milestone/3"
+    },
+    "M3": {
+      "number": 4,
+      "title": "M3 — MVP pilot production",
+      "url": "https://github.com/Anphan0612/HCMUE_Project/milestone/4"
+    },
+    "M4": {
+      "number": 5,
+      "title": "M4 — Vận hành và mở rộng",
+      "url": "https://github.com/Anphan0612/HCMUE_Project/milestone/5"
+    }
+  },
+  "links": {
+    "body:S1-01": true,
+    "parent:S1-01": true,
+    "body:S1-02": true,
+    "parent:S1-02": true,
+    "body:S1-03": true,
+    "parent:S1-03": true,
+    "body:S1-04": true,
+    "parent:S1-04": true,
+    "body:S1-05": true,
+    "parent:S1-05": true,
+    "body:S1-06": true,
+    "parent:S1-06": true,
+    "body:S1-07": true,
+    "parent:S1-07": true,
+    "body:S1-08": true,
+    "parent:S1-08": true,
+    "body:S2-01": true,
+    "parent:S2-01": true,
+    "body:S2-02": true,
+    "parent:S2-02": true,
+    "body:S2-03": true,
+    "parent:S2-03": true,
+    "body:S2-04": true,
+    "parent:S2-04": true,
+    "body:S2-05": true,
+    "parent:S2-05": true,
+    "body:S2-06": true,
+    "parent:S2-06": true,
+    "body:S3-01": true,
+    "parent:S3-01": true,
+    "body:S3-02": true,
+    "parent:S3-02": true,
+    "body:S3-03": true,
+    "parent:S3-03": true,
+    "body:S3-04": true,
+    "parent:S3-04": true,
+    "body:S3-05": true,
+    "parent:S3-05": true,
+    "body:S3-06": true,
+    "parent:S3-06": true,
+    "body:S4-01": true,
+    "parent:S4-01": true,
+    "body:S4-02": true,
+    "parent:S4-02": true,
+    "body:S4-03": true,
+    "parent:S4-03": true,
+    "body:S4-04": true,
+    "parent:S4-04": true,
+    "body:S4-05": true,
+    "parent:S4-05": true,
+    "body:S4-06": true,
+    "parent:S4-06": true,
+    "body:S5-01": true,
+    "parent:S5-01": true,
+    "body:S5-02": true,
+    "parent:S5-02": true,
+    "body:S5-03": true,
+    "parent:S5-03": true,
+    "body:S5-04": true,
+    "parent:S5-04": true,
+    "body:S5-05": true,
+    "parent:S5-05": true,
+    "body:S5-06": true,
+    "parent:S5-06": true,
+    "body:S5-07": true,
+    "parent:S5-07": true,
+    "body:S6-01": true,
+    "parent:S6-01": true,
+    "body:S6-02": true,
+    "parent:S6-02": true,
+    "body:S6-03": true,
+    "parent:S6-03": true,
+    "body:S6-04": true,
+    "parent:S6-04": true,
+    "body:S6-05": true,
+    "parent:S6-05": true,
+    "body:S6-06": true,
+    "parent:S6-06": true,
+    "body:S6-07": true,
+    "parent:S6-07": true,
+    "body:S7-01": true,
+    "parent:S7-01": true,
+    "body:S7-02": true,
+    "parent:S7-02": true,
+    "body:S7-03": true,
+    "parent:S7-03": true,
+    "body:S7-04": true,
+    "parent:S7-04": true,
+    "body:S7-05": true,
+    "parent:S7-05": true,
+    "body:S7-06": true,
+    "parent:S7-06": true,
+    "body:S7-07": true,
+    "parent:S7-07": true,
+    "body:E01": true,
+    "body:E02": true,
+    "body:E03": true,
+    "body:E04": true,
+    "body:E05": true,
+    "body:E06": true,
+    "body:E07": true,
+    "body:E08": true
+  },
+  "configured": {
+    "E01": true,
+    "E02": true,
+    "E03": true,
+    "E04": true,
+    "E05": true,
+    "E06": true,
+    "E07": true,
+    "E08": true,
+    "S1-01": true,
+    "S1-02": true,
+    "S1-03": true,
+    "S1-04": true,
+    "S1-05": true,
+    "S1-06": true,
+    "S1-07": true,
+    "S1-08": true,
+    "S2-01": true,
+    "S2-02": true,
+    "S2-03": true,
+    "S2-04": true,
+    "S2-05": true,
+    "S2-06": true,
+    "S3-01": true,
+    "S3-02": true,
+    "S3-03": true,
+    "S3-04": true,
+    "S3-05": true,
+    "S3-06": true,
+    "S4-01": true,
+    "S4-02": true,
+    "S4-03": true,
+    "S4-04": true,
+    "S4-05": true,
+    "S4-06": true,
+    "S5-01": true,
+    "S5-02": true,
+    "S5-03": true,
+    "S5-04": true,
+    "S5-05": true,
+    "S5-06": true,
+    "S5-07": true,
+    "S6-01": true,
+    "S6-02": true,
+    "S6-03": true,
+    "S6-04": true,
+    "S6-05": true,
+    "S6-06": true,
+    "S6-07": true,
+    "S7-01": true,
+    "S7-02": true,
+    "S7-03": true,
+    "S7-04": true,
+    "S7-05": true,
+    "S7-06": true,
+    "S7-07": true
+  },
+  "project": {
+    "id": "PVT_kwHOCul07c4Bqjpr",
+    "number": 5,
+    "url": "https://github.com/users/Anphan0612/projects/5"
+  },
+  "statusConfigured": true,
+  "fields": {
+    "Title": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TEY",
+      "name": "Title"
+    },
+    "Assignees": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TEc",
+      "name": "Assignees"
+    },
+    "Status": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TEk",
+      "name": "Status",
+      "options": [
+        {
+          "id": "353d4342",
+          "name": "Backlog"
+        },
+        {
+          "id": "b6f83951",
+          "name": "Ready"
+        },
+        {
+          "id": "3c26d8b7",
+          "name": "In Progress"
+        },
+        {
+          "id": "bc04d67b",
+          "name": "Review/Test"
+        },
+        {
+          "id": "ff5b8ab6",
+          "name": "Done"
+        }
+      ]
+    },
+    "Labels": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TEw",
+      "name": "Labels"
+    },
+    "Linked pull requests": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TE4",
+      "name": "Linked pull requests"
+    },
+    "Milestone": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TFA",
+      "name": "Milestone"
+    },
+    "Repository": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TFI",
+      "name": "Repository"
+    },
+    "Reviewers": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TFc",
+      "name": "Reviewers"
+    },
+    "Parent issue": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TFk",
+      "name": "Parent issue"
+    },
+    "Sub-issues progress": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TFs",
+      "name": "Sub-issues progress"
+    },
+    "Created": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TF4",
+      "name": "Created"
+    },
+    "Updated": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TGA",
+      "name": "Updated"
+    },
+    "Closed": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TGE",
+      "name": "Closed"
+    },
+    "Backlog ID": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TMo",
+      "name": "Backlog ID"
+    },
+    "Sprint": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TMs",
+      "name": "Sprint",
+      "options": [
+        {
+          "id": "ccf11917",
+          "name": "S1"
+        },
+        {
+          "id": "1ad3fa8a",
+          "name": "S2"
+        },
+        {
+          "id": "3fc84093",
+          "name": "S3"
+        },
+        {
+          "id": "ac2ae860",
+          "name": "S4"
+        },
+        {
+          "id": "30a6efe8",
+          "name": "S5"
+        },
+        {
+          "id": "4c78df7e",
+          "name": "S6"
+        },
+        {
+          "id": "fdf0d6b6",
+          "name": "S7"
+        }
+      ]
+    },
+    "Priority": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TMw",
+      "name": "Priority",
+      "options": [
+        {
+          "id": "474fe032",
+          "name": "P0"
+        },
+        {
+          "id": "1d50e6f8",
+          "name": "P1"
+        },
+        {
+          "id": "0db6a2f9",
+          "name": "P2"
+        }
+      ]
+    },
+    "Epic": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TM0",
+      "name": "Epic",
+      "options": [
+        {
+          "id": "c62dafdb",
+          "name": "E01"
+        },
+        {
+          "id": "49cb7a82",
+          "name": "E02"
+        },
+        {
+          "id": "d9d6b0d3",
+          "name": "E03"
+        },
+        {
+          "id": "2d381419",
+          "name": "E04"
+        },
+        {
+          "id": "ca873536",
+          "name": "E05"
+        },
+        {
+          "id": "1b2dea65",
+          "name": "E06"
+        },
+        {
+          "id": "c73a614c",
+          "name": "E07"
+        },
+        {
+          "id": "99939e5b",
+          "name": "E08"
+        }
+      ]
+    },
+    "Work Type": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TM4",
+      "name": "Work Type",
+      "options": [
+        {
+          "id": "febd2de6",
+          "name": "Epic"
+        },
+        {
+          "id": "7aa07731",
+          "name": "Story"
+        },
+        {
+          "id": "adcb0ef3",
+          "name": "Enabler"
+        },
+        {
+          "id": "cadaeb92",
+          "name": "Spike"
+        },
+        {
+          "id": "85c7e293",
+          "name": "Bug"
+        }
+      ]
+    },
+    "Target Milestone": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TNM",
+      "name": "Target Milestone",
+      "options": [
+        {
+          "id": "322b9484",
+          "name": "M0"
+        },
+        {
+          "id": "71c8a8f7",
+          "name": "M1"
+        },
+        {
+          "id": "87ee6f66",
+          "name": "M2"
+        },
+        {
+          "id": "67acb61d",
+          "name": "M3"
+        },
+        {
+          "id": "b616a48c",
+          "name": "M4"
+        }
+      ]
+    },
+    "Target Environment": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TN4",
+      "name": "Target Environment"
+    },
+    "Estimate": {
+      "id": "PVTF_lAHOCul07c4Bqjprzho6TN8",
+      "name": "Estimate"
+    },
+    "Release Mode": {
+      "id": "PVTSSF_lAHOCul07c4Bqjprzho6TOI",
+      "name": "Release Mode",
+      "options": [
+        {
+          "id": "07284a43",
+          "name": "simulated"
+        },
+        {
+          "id": "7b7885ca",
+          "name": "real-money-conditional"
+        },
+        {
+          "id": "562002f6",
+          "name": "not-applicable"
+        }
+      ]
+    }
+  },
+  "views": [
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMceoE",
+      "name": "View 1",
+      "number": 1,
+      "layout": "TABLE_LAYOUT",
+      "filter": null,
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcepI",
+      "name": "Kanban",
+      "number": 2,
+      "layout": "BOARD_LAYOUT",
+      "filter": "-label:epic",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcepU",
+      "name": "Sprint 1",
+      "number": 3,
+      "layout": "BOARD_LAYOUT",
+      "filter": "sprint:S1 -label:epic",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcepc",
+      "name": "Product Backlog",
+      "number": 4,
+      "layout": "TABLE_LAYOUT",
+      "filter": "-label:epic",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcepk",
+      "name": "Sprint Forecast",
+      "number": 5,
+      "layout": "TABLE_LAYOUT",
+      "filter": "-label:epic",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMceps",
+      "name": "Blocked",
+      "number": 6,
+      "layout": "BOARD_LAYOUT",
+      "filter": "label:blocked",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcepw",
+      "name": "Release Readiness",
+      "number": 7,
+      "layout": "TABLE_LAYOUT",
+      "filter": "label:release",
+      "groupByFields": {
+        "nodes": []
+      }
+    },
+    {
+      "id": "PVTV_lAHOCul07c4BqjprzgMcep0",
+      "name": "Epics",
+      "number": 8,
+      "layout": "TABLE_LAYOUT",
+      "filter": "label:epic",
+      "groupByFields": {
+        "nodes": []
+      }
+    }
+  ],
+  "verified": {
+    "at": "2026-11-07T02:42:32.320Z",
+    "taskCount": 47,
+    "epicCount": 8,
+    "itemCount": 55,
+    "views": [
+      {
+        "name": "View 1",
+        "number": 1,
+        "layout": "TABLE_LAYOUT",
+        "filter": null,
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Kanban",
+        "number": 2,
+        "layout": "BOARD_LAYOUT",
+        "filter": "-label:epic",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Sprint 1",
+        "number": 3,
+        "layout": "BOARD_LAYOUT",
+        "filter": "sprint:S1 -label:epic",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Product Backlog",
+        "number": 4,
+        "layout": "TABLE_LAYOUT",
+        "filter": "-label:epic",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Sprint Forecast",
+        "number": 5,
+        "layout": "TABLE_LAYOUT",
+        "filter": "-label:epic",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Blocked",
+        "number": 6,
+        "layout": "BOARD_LAYOUT",
+        "filter": "label:blocked",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Release Readiness",
+        "number": 7,
+        "layout": "TABLE_LAYOUT",
+        "filter": "label:release",
+        "groupByFields": {
+          "nodes": []
+        }
+      },
+      {
+        "name": "Epics",
+        "number": 8,
+        "layout": "TABLE_LAYOUT",
+        "filter": "label:epic",
+        "groupByFields": {
+          "nodes": []
+        }
+      }
+    ]
+  }
+}

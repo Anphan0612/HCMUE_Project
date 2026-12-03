@@ -1,0 +1,5 @@
+*
+!pom.xml
+!src/
+!src/**
+src/**/application-local.yml

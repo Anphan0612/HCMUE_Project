@@ -6,6 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+!deploy/staging.env.example
 
 # Java & Maven
 server/target/
@@ -23,3 +24,7 @@ server/target/
 
 # Local backend credentials
 server/**/application-local.yml
+
+# Local PRD drafts (kept local only)
+PRD*.md
+PRD*.docx

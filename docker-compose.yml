@@ -1,43 +1,69 @@
+name: ${COMPOSE_PROJECT_NAME:?Set a distinct project name for dev or staging}
+
 services:
-  # Database PostgreSQL 16
   postgres:
-    image: postgres:16-alpine
-    container_name: hcmue-postgres
-    restart: always
+    image: postgres:16.13-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:-hcmue_nckh}
-      POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgrespassword}
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${DB_NAME:?Set a database name for this environment}
+      POSTGRES_USER: ${DB_USER:?Set a database user for this environment}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d hcmue_nckh"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+    networks: [database]
 
-  # Backend Spring Boot Service
   server:
+    image: hcmue-server:${IMAGE_TAG:?Set an image version}
     build:
       context: ./server
-      dockerfile: Dockerfile
-    container_name: hcmue-backend
-    restart: always
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      SPRING_PROFILES_ACTIVE: ${APP_ENV:?Use dev or staging}
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: ${DB_NAME:-hcmue_nckh}
-      DB_USER: ${DB_USER:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-postgrespassword}
-      JWT_SECRET: ${JWT_SECRET}
-      SPRING_PROFILES_ACTIVE: prod
-    ports:
-      - "8080:8080"
+      DB_NAME: ${DB_NAME:?Set a database name}
+      DB_USER: ${DB_USER:?Set a database user}
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set the frontend origin}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:?Set an SMTP host}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      SPRING_MAIL_SMTP_AUTH: ${SPRING_MAIL_SMTP_AUTH:-true}
+      SPRING_MAIL_SMTP_STARTTLS: ${SPRING_MAIL_SMTP_STARTTLS:-true}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+    networks: [application, database]
+
+  web:
+    environment:
+      PUBLIC_SCHEME: http
+    image: hcmue-web:${IMAGE_TAG:?Set an image version}
+    build:
+      context: .
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    networks: [application]
 
 volumes:
   pgdata:
+
+networks:
+  application:
+  database:
+    internal: true
