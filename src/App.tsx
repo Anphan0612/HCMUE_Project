@@ -18,6 +18,8 @@ import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
+import { StudentOtpLoginModal } from './components/StudentOtpLoginModal';
+import { AuthSessionUser } from './services/auth/authApi';
 
 import { HomePage } from './pages/HomePage';
 import { ActivitiesPage } from './pages/ActivitiesPage';
@@ -37,10 +39,12 @@ export default function App() {
   const [theses, setTheses] = useState<ResearchThesis[]>(INITIAL_THESES);
   const [news] = useState<NewsItem[]>(INITIAL_NEWS);
 
-  // Modals
+  // Modals & Session
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
   const [isNewSurveyModalOpen, setIsNewSurveyModalOpen] = useState(false);
   const [isAuthTestModalOpen, setIsAuthTestModalOpen] = useState(false);
+  const [isOtpLoginModalOpen, setIsOtpLoginModalOpen] = useState(false);
+  const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
 
   // Smooth scroll to top when changing pages
   useEffect(() => {
@@ -103,6 +107,8 @@ export default function App() {
           setIsNewSurveyModalOpen(true);
         }}
         onOpenAuthTestHarness={() => setIsAuthTestModalOpen(true)}
+        sessionUser={sessionUser}
+        onOpenOtpLogin={() => setIsOtpLoginModalOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -171,6 +177,15 @@ export default function App() {
         surveys={surveys}
         news={news}
         activities={activities}
+      />
+
+      {/* Real Backend OTP Login Modal (S1-05) */}
+      <StudentOtpLoginModal
+        isOpen={isOtpLoginModalOpen}
+        onClose={() => setIsOtpLoginModalOpen(false)}
+        sessionUser={sessionUser}
+        onAuthenticated={(user) => setSessionUser(user)}
+        onSignedOut={() => setSessionUser(null)}
       />
 
       {/* Auth & Demographic Classification Test Harness Modal */}

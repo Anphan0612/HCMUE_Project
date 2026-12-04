@@ -20,9 +20,9 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 
 | Method / path | Input hiện có | Hành vi / giới hạn hiện tại | Nguồn |
 |---|---|---|---|
-| `POST /api/auth/send-otp` | JSON `email` | Parse email theo logic suy ra MSSV; lưu hash OTP rồi gọi mail. Có thể báo thành công dù gửi lỗi. | `auth/AuthController.java`, `auth/OtpService.java`, `mail/MailService.java` |
-| `POST /api/auth/verify-otp` | JSON `email`, `otpCode`, `fullName` tùy chọn | Verify, tạo/lấy user, suy ra hồ sơ, đánh giá whitelist, cấp JWT; không chứng minh tình trạng đang học. | `auth/AuthController.java`, `auth/dto/VerifyOtpRequest.java` |
-| `GET /api/auth/me` | Bearer JWT | Trả `AuthResponse`, `token: null`; controller trả 401 nếu principal null. Prefix auth vẫn permitAll ở filter chain. | `auth/AuthController.java` |
+| `POST /api/auth/send-otp` | JSON `email` | *(S1-05)* Chuẩn hóa và kiểm tra đúng miền `@student.hcmue.edu.vn` (`StudentEmailValidator`); vô hiệu hóa mã cũ, lưu HMAC-SHA256 + nonce, giới hạn 5 lần/giờ; gửi SMTP ngoài transaction và **fail-closed** (`503 MAIL_DELIVERY_FAILED` / `403 RECIPIENT_NOT_ALLOWLISTED`), không log OTP. Trả `SendOtpResponse { email, expiresInSeconds }`. | `auth/AuthController.java`, `auth/OtpService.java`, `auth/OtpAttemptService.java`, `mail/MailService.java` |
+| `POST /api/auth/verify-otp` | JSON `email`, `otpCode`, `fullName` tùy chọn | *(S1-05)* Tiêu thụ OTP một lần nguyên tử theo `clock_timestamp()`, giữ bền bộ đếm sai (`REQUIRES_NEW`, tối đa 3 lần). Tạo/lấy user chỉ theo email chuẩn hóa (**không** tự suy MSSV/khoa/năm hay nâng trust whitelist); cấp JWT chuyển tiếp (`trustLevel = 1`). | `auth/AuthController.java`, `auth/OtpService.java`, `user/UserService.java` |
+| `GET /api/auth/me` | Bearer JWT | Trả `AuthResponse`, `token: null`; controller trả 401 nếu principal null. FE giữ JWT trong bộ nhớ RAM (`src/services/auth/authApi.ts`), chưa dùng cookie/thu hồi phiên (chờ S2-02). | `auth/AuthController.java` |
 | `GET /api/surveys` | Không có filter/pagination trong handler | Danh sách entity có status `ACTIVE`; không phải danh sách đã kiểm duyệt. | `survey/SurveyController.java`, `survey/SurveyService.java` |
 | `GET /api/surveys/{id}` | Path `id` | Trả entity theo ID, không lọc visibility/ownership; entity có getter `secretCompletionCode`. | `survey/SurveyController.java`, `survey/Survey.java` |
 | `POST /api/surveys` | Query `creatorId`, JSON `CreateSurveyRequest` | Giá hardcode, giữ ngân sách ngay, tự `ACTIVE`, trả entity. Không có bước phê duyệt. | `survey/SurveyController.java`, `survey/SurveyService.java` |
@@ -41,19 +41,22 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 
 `common/dto/ApiResponse.java` định nghĩa **`ok(T data, String message)`**, envelope gồm `success`, `message`, `data`, `errorCode`, `timestamp`.
 
-Ba handler `send-otp`, `submit`, `withdraw` hiện truyền `(câu thông báo, mã kết quả)` nên **data là câu thông báo, message là mã kết quả**, ngược các ví dụ cũ. Ví dụ phản ánh code send-otp (timestamp minh họa):
+*(Đã sửa ở S1-05)* `POST /api/auth/send-otp` hiện trả đúng thứ tự `ApiResponse.ok(SendOtpResponse, message)`:
 
 ```json
 {
   "success": true,
-  "message": "OTP_SENT",
-  "data": "Mã xác thực OTP đã được gửi đến hộp thư Outlook của bạn.",
+  "message": "Mã xác thực OTP đã được gửi đến hộp thư sinh viên của bạn.",
+  "data": {
+    "email": "sv@student.hcmue.edu.vn",
+    "expiresInSeconds": 300
+  },
   "errorCode": null,
-  "timestamp": "2026-11-08T00:00:00Z"
+  "timestamp": "2026-12-04T00:00:00Z"
 }
 ```
 
-Tương tự, submit có `message: "SUBMISSION_SUCCESS"`, withdraw có `message: "WITHDRAWAL_REQUESTED"`, còn câu mô tả nằm trong `data`. Đây là **lỗi hiện có cần sửa/test riêng**, không là quy ước đích; cập nhật tài liệu không đảo lại hành vi API. Verify/create/topup dùng đúng thứ tự `(data, message)`.
+Hai handler `submit` và `withdraw` vẫn còn đảo thứ tự `(data, message)` và sẽ được thay thế ở Sprint 4–5. Verify/create/topup dùng đúng thứ tự `(data, message)`.
 
 ### Các response không được diễn giải là chứng thực/an toàn
 
