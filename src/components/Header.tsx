@@ -12,9 +12,12 @@ import {
   Newspaper, 
   PhoneCall, 
   Home,
-  ShieldCheck
+  ShieldCheck,
+  UserCheck,
+  LogIn
 } from 'lucide-react';
 import { PageType } from '../types';
+import { AuthSessionUser } from '../services/auth/authApi';
 
 interface HeaderProps {
   currentPage: PageType;
@@ -22,6 +25,8 @@ interface HeaderProps {
   onOpenQuickSearch: () => void;
   onOpenNewSurveyModal: () => void;
   onOpenAuthTestHarness?: () => void;
+  sessionUser?: AuthSessionUser | null;
+  onOpenOtpLogin?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -30,6 +35,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenQuickSearch,
   onOpenNewSurveyModal,
   onOpenAuthTestHarness,
+  sessionUser,
+  onOpenOtpLogin,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -112,6 +119,33 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Tìm kiếm</span>
             </button>
 
+            {onOpenOtpLogin && (
+              <button
+                type="button"
+                onClick={onOpenOtpLogin}
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shadow-xs shrink-0 ${
+                  sessionUser
+                    ? 'text-emerald-950 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300'
+                    : 'text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+                }`}
+                title={sessionUser ? `Đã đăng nhập: ${sessionUser.email}` : 'Đăng nhập bằng OTP @student.hcmue.edu.vn'}
+              >
+                {sessionUser ? (
+                  <>
+                    <UserCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    <span className="hidden md:inline max-w-36 truncate">{sessionUser.email}</span>
+                    <span className="md:hidden">Phiên SV</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-4 h-4 text-indigo-800" aria-hidden="true" />
+                    <span className="hidden sm:inline">Đăng nhập SV</span>
+                    <span className="sm:hidden">OTP</span>
+                  </>
+                )}
+              </button>
+            )}
+
             {onOpenAuthTestHarness && (
               <button
                 onClick={onOpenAuthTestHarness}
@@ -189,6 +223,35 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               );
             })}
+
+            {onOpenOtpLogin && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenOtpLogin();
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg transition-colors shadow-xs ${
+                    sessionUser
+                      ? 'text-emerald-950 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300'
+                      : 'text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+                  }`}
+                >
+                  {sessionUser ? (
+                    <>
+                      <UserCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                      <span className="truncate">{sessionUser.email}</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-4 h-4 text-indigo-800" aria-hidden="true" />
+                      <span>Đăng nhập OTP Sinh viên</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             {onOpenAuthTestHarness && (
               <div className="pt-2 border-t border-slate-100">

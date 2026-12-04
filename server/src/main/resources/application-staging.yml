@@ -11,6 +11,10 @@ spring:
           starttls:
             enable: ${SPRING_MAIL_SMTP_STARTTLS:true}
             required: ${SPRING_MAIL_SMTP_STARTTLS:true}
+app:
+  mail:
+    allowlist-enabled: ${APP_MAIL_ALLOWLIST_ENABLED:true}
+
 springdoc:
   api-docs:
     enabled: false

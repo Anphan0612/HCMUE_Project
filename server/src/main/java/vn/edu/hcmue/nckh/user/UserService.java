@@ -1,45 +1,62 @@
 package vn.edu.hcmue.nckh.user;
 
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 
+import java.util.Locale;
 import java.util.Optional;
 
 @Service
 public class UserService {
 
     private final UserRepository userRepository;
-    private final StudentEmailParser emailParser;
+    private final StudentEmailValidator emailValidator;
 
-    public UserService(UserRepository userRepository, StudentEmailParser emailParser) {
+    public UserService(UserRepository userRepository, StudentEmailValidator emailValidator) {
         this.userRepository = userRepository;
-        this.emailParser = emailParser;
+        this.emailValidator = emailValidator;
     }
 
     public Optional<User> findByEmail(String email) {
-        return userRepository.findByEmail(email);
+        if (email == null || email.isBlank()) {
+            return Optional.empty();
+        }
+        return userRepository.findByEmail(email.trim().toLowerCase(Locale.ROOT));
     }
 
     public User getById(Long id) {
         return userRepository.findById(id)
-                .orElseThrow(() -> new BusinessException("Không tìm thấy người dùng", org.springframework.http.HttpStatus.NOT_FOUND, "USER_NOT_FOUND"));
+                .orElseThrow(() -> new BusinessException("Không tìm thấy người dùng", HttpStatus.NOT_FOUND, "USER_NOT_FOUND"));
     }
 
+    /**
+     * Fetches or creates a student account using only normalized email.
+     * Per ADR-001 §3, MSSV/faculty/batch/academicYear are never inferred from email local-part.
+     */
     @Transactional
-    public User getOrCreateStudentUser(String email, String fullName) {
-        return userRepository.findByEmail(email).orElseGet(() -> {
-            StudentEmailParser.ParsedStudentInfo info = emailParser.parse(email);
-            String name = (fullName != null && !fullName.isBlank()) ? fullName : "Sinh viên " + info.mssv();
+    public User getOrCreateStudentUser(String rawEmail, String fullName) {
+        String normalizedEmail = emailValidator.normalizeAndValidate(rawEmail);
+        return userRepository.findByEmail(normalizedEmail).orElseGet(() -> {
+            String displayName = (fullName != null && !fullName.isBlank())
+                    ? fullName.trim()
+                    : "Sinh viên";
             User newUser = new User(
-                    email,
-                    name,
-                    info.mssv(),
-                    info.batch(),
-                    info.academicYear(),
-                    info.facultyName()
+                    normalizedEmail,
+                    displayName,
+                    null,
+                    null,
+                    null,
+                    null
             );
-            return userRepository.save(newUser);
+            try {
+                return userRepository.saveAndFlush(newUser);
+            } catch (DataIntegrityViolationException ex) {
+                return userRepository.findByEmail(normalizedEmail)
+                        .orElseThrow(() -> ex);
+            }
         });
     }
 

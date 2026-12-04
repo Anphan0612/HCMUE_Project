@@ -38,7 +38,7 @@ Yêu cầu: Docker Desktop/Engine + Compose v2 hỗ trợ `--wait`; Node 24 cho 
    docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml ps
    ```
 
-Web: `http://localhost:3000`; backend/dev Swagger: `http://localhost:8080/swagger-ui.html`; Mailpit: `http://localhost:8025`. Mailpit chỉ là hộp thư test cục bộ, **không** chứng minh OTP tới hộp thư trường thật. `MailService` hiện vẫn log mã/nuốt lỗi gửi, nên chưa được dùng SMTP/danh tính thật.
+Web: `http://localhost:3000`; backend/dev Swagger: `http://localhost:8080/swagger-ui.html`; Mailpit: `http://localhost:8025`. Mailpit chỉ là hộp thư test cục bộ, **không** chứng minh OTP tới hộp thư trường thật. Từ S1-05, `MailService` đã bỏ log OTP, hoạt động theo cơ chế **fail-closed** (`503 MAIL_DELIVERY_FAILED` khi lỗi SMTP) và hỗ trợ `APP_MAIL_ALLOWLIST_ENABLED=true` + `APP_MAIL_ALLOWLIST` (mặc định bật ở `staging`) để chỉ gửi thử nghiệm tới đúng địa chỉ `@student.hcmue.edu.vn` có chủ hộp thư đồng ý.
 
 Muốn chạy FE bằng Vite: khởi động `postgres server mailpit` thay vì cả stack, rồi `npm ci` và `npm run dev`. Proxy dev đã có `/api` tới localhost:8080. Chạy Java trên host phải export biến môi trường vào tiến trình Java; Spring không tự đọc file `.env.dev` như Compose.
 

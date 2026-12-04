@@ -40,6 +40,9 @@ services:
       SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
       SPRING_MAIL_SMTP_AUTH: ${SPRING_MAIL_SMTP_AUTH:-true}
       SPRING_MAIL_SMTP_STARTTLS: ${SPRING_MAIL_SMTP_STARTTLS:-true}
+      APP_MAIL_FROM: ${APP_MAIL_FROM:-no-reply@hcmue-nckh.invalid}
+      APP_MAIL_ALLOWLIST_ENABLED: ${APP_MAIL_ALLOWLIST_ENABLED:-false}
+      APP_MAIL_ALLOWLIST: ${APP_MAIL_ALLOWLIST:-}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/actuator/health/readiness"]
       interval: 10s
