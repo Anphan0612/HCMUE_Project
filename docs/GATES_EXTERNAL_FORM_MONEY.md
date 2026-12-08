@@ -1,7 +1,7 @@
 # Giới hạn form ngoài, gate tiền thật, backlog test — S1-06
 
 - Task: [S1-06 #14](https://github.com/Anphan0612/HCMUE_Project/issues/14), epic [E01 #1](https://github.com/Anphan0612/HCMUE_Project/issues/1). Thiết kế liên quan: [workflow revision 2](WORKFLOW_STATE_MACHINE.md), [bảng chuyển trạng thái](WORKFLOW_TRANSITIONS.md) và [ledger](LEDGER_ACCOUNTING_MODEL.md); đều là đề xuất cần duyệt trước khi chốt.
-- **Tài liệu hướng dẫn/đề xuất, không phải mô tả các kiểm soát đã triển khai; chưa thử nghiệm với form thật.** Spike thực nghiệm là [S1-07 #15](https://github.com/Anphan0612/HCMUE_Project/issues/15) và chưa chạy. Các quy tắc dưới đây là mục tiêu cần phê duyệt, triển khai và kiểm chứng; không làm gate tự động đạt.
+- **Tài liệu hướng dẫn/đề xuất, không phải mô tả các kiểm soát đã triển khai trong code ứng dụng.** Kết quả mô phỏng tái lập và mẫu form giả của spike [S1-07 #15](https://github.com/Anphan0612/HCMUE_Project/issues/15) xem tại [EXTERNAL_FORM_SPIKE.md](EXTERNAL_FORM_SPIKE.md). Các quy tắc dưới đây vẫn là mục tiêu cần phê duyệt, triển khai ở S4/S5 và kiểm chứng runtime; không làm gate tự động đạt.
 
 ## 1. Form ngoài: giới hạn phải thông báo rõ
 
