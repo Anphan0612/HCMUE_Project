@@ -35,7 +35,10 @@ class PostgreSqlSmokeIT {
         assertThat(jdbc.queryForObject(
                 "select count(*) from flyway_schema_history where version = '2' and success = true",
                 Integer.class)).isEqualTo(1);
-        for (String table : new String[]{"users", "otps", "whitelist_students", "wallets",
+        assertThat(jdbc.queryForObject(
+                "select count(*) from flyway_schema_history where version = '3' and success = true",
+                Integer.class)).isEqualTo(1);
+        for (String table : new String[]{"users", "otps", "otp_rate_limit_events", "whitelist_students", "wallets",
                 "transactions", "surveys", "submissions"}) {
             assertThat(jdbc.queryForObject(
                     "select count(*) from information_schema.tables where table_schema = 'public' and table_name = ?",

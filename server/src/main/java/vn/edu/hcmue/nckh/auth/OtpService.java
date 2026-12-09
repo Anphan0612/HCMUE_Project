@@ -23,7 +23,14 @@ import java.util.UUID;
 public class OtpService {
 
     public static final String PURPOSE_LOGIN = "LOGIN";
+    public static final String VERIFICATION_FAILED_CODE = "OTP_VERIFICATION_FAILED";
+    public static final String VERIFICATION_FAILED_MESSAGE =
+            "Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra lại hoặc yêu cầu mã mới.";
+
     private static final String HMAC_ALGORITHM = "HmacSHA256";
+    private static final String DUMMY_NONCE = "00000000-0000-0000-0000-000000000000";
+    private static final byte[] DUMMY_HMAC_BYTES =
+            "0000000000000000000000000000000000000000000000000000000000000000".getBytes(StandardCharsets.UTF_8);
 
     private final OtpRepository otpRepository;
     private final OtpAttemptService otpAttemptService;
@@ -34,7 +41,11 @@ public class OtpService {
     private final byte[] hmacKeyBytes;
     private final int expirationMinutes;
     private final int maxAttempts;
+    private final int resendCooldownSeconds;
     private final int hourlySendLimit;
+    private final int ipHourlySendLimit;
+    private final int ipVerifyLimit15m;
+    private final int globalHourlySendLimit;
 
     public OtpService(
             OtpRepository otpRepository,
@@ -44,7 +55,11 @@ public class OtpService {
             @Value("${app.otp.hmac-secret:${app.jwt.secret}}") String hmacSecret,
             @Value("${app.otp.expiration-minutes:5}") int expirationMinutes,
             @Value("${app.otp.max-attempts:3}") int maxAttempts,
-            @Value("${app.otp.hourly-send-limit:5}") int hourlySendLimit
+            @Value("${app.otp.resend-cooldown-seconds:60}") int resendCooldownSeconds,
+            @Value("${app.otp.hourly-send-limit:5}") int hourlySendLimit,
+            @Value("${app.otp.ip-hourly-send-limit:15}") int ipHourlySendLimit,
+            @Value("${app.otp.ip-verify-limit-15m:20}") int ipVerifyLimit15m,
+            @Value("${app.otp.global-hourly-send-limit:200}") int globalHourlySendLimit
     ) {
         if (hmacSecret == null || hmacSecret.isBlank()) {
             throw new IllegalStateException("OTP HMAC secret must be configured");
@@ -56,18 +71,30 @@ public class OtpService {
         this.hmacKeyBytes = hmacSecret.getBytes(StandardCharsets.UTF_8);
         this.expirationMinutes = expirationMinutes;
         this.maxAttempts = maxAttempts;
+        this.resendCooldownSeconds = resendCooldownSeconds;
         this.hourlySendLimit = hourlySendLimit;
+        this.ipHourlySendLimit = ipHourlySendLimit;
+        this.ipVerifyLimit15m = ipVerifyLimit15m;
+        this.globalHourlySendLimit = globalHourlySendLimit;
     }
 
     public int getExpirationSeconds() {
         return expirationMinutes * 60;
     }
 
+    public int getResendCooldownSeconds() {
+        return resendCooldownSeconds;
+    }
+
     String computeOtpHmac(String normalizedEmail, String purpose, String challengeNonce, String otpCode) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
             mac.init(new SecretKeySpec(hmacKeyBytes, HMAC_ALGORITHM));
-            String payload = "HCMUE-OTP-V1|" + purpose + "|" + normalizedEmail + "|" + challengeNonce + "|" + otpCode;
+            String payload = "HCMUE-OTP-V1|"
+                    + purpose.length() + ":" + purpose + "|"
+                    + normalizedEmail.length() + ":" + normalizedEmail + "|"
+                    + challengeNonce.length() + ":" + challengeNonce + "|"
+                    + otpCode;
             byte[] digest = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (GeneralSecurityException ex) {
@@ -75,11 +102,16 @@ public class OtpService {
         }
     }
 
-    /**
-     * Generates a single-use CSPRNG OTP, invalidates prior active codes, and dispatches
-     * email outside any open DB transaction. Fails closed if SMTP delivery fails.
-     */
     public String generateAndSendOtp(String rawEmail) {
+        return generateAndSendOtp(rawEmail, ClientIpResolver.UNKNOWN_IP);
+    }
+
+    /**
+     * Generates a single-use CSPRNG OTP under tiered PostgreSQL rate limits and advisory locks,
+     * invalidates prior active codes, and dispatches email outside any open DB transaction.
+     * Fails closed if SMTP delivery fails.
+     */
+    public String generateAndSendOtp(String rawEmail, String clientIp) {
         String normalizedEmail = emailValidator.normalizeAndValidate(rawEmail);
 
         // Fail closed before mutating DB if recipient allowlist or SMTP config is invalid
@@ -89,44 +121,58 @@ public class OtpService {
         String challengeNonce = UUID.randomUUID().toString();
         String otpHmac = computeOtpHmac(normalizedEmail, PURPOSE_LOGIN, challengeNonce, otpCode);
 
-        OtpEntity challenge = otpAttemptService.createChallenge(
+        OtpAttemptService.ChallengeCreationResult result = otpAttemptService.createChallenge(
                 normalizedEmail,
                 PURPOSE_LOGIN,
+                clientIp,
                 challengeNonce,
                 otpHmac,
                 expirationMinutes,
                 maxAttempts,
-                hourlySendLimit
+                resendCooldownSeconds,
+                hourlySendLimit,
+                ipHourlySendLimit,
+                globalHourlySendLimit
         );
 
-        if (challenge == null) {
-            throw new BusinessException(
-                    "Bạn đã yêu cầu gửi mã quá " + hourlySendLimit + " lần trong 1 giờ qua. Vui lòng thử lại sau.",
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    "RATE_LIMIT_EXCEEDED"
-            );
+        if (!result.isCreated()) {
+            throw buildRateLimitException(result.rejection());
         }
 
         try {
             mailService.sendOtpMail(normalizedEmail, otpCode, expirationMinutes);
             return normalizedEmail;
         } catch (RuntimeException ex) {
-            // Fail closed: remove undelivered challenge so it can never be guessed or used
-            otpAttemptService.discardUndeliveredChallenge(challenge.getId());
+            // Fail closed: invalidate undelivered challenge so it can never be guessed or used
+            otpAttemptService.discardUndeliveredChallenge(result.otpId(), result.emailSendEventId());
             throw ex;
         }
     }
 
+    public String verifyOtp(String rawEmail, String otpCode) {
+        return verifyOtp(rawEmail, otpCode, ClientIpResolver.UNKNOWN_IP);
+    }
+
     /**
      * Verifies and atomically consumes an OTP using DB server time (clock_timestamp()).
-     * Failed attempts are committed in an independent transaction so exceptions never roll them back.
+     * Enforces per-IP verify rate limits and returns a uniform error response across all
+     * challenge failure paths to prevent account/challenge enumeration.
      */
-    public String verifyOtp(String rawEmail, String otpCode) {
+    public String verifyOtp(String rawEmail, String otpCode, String clientIp) {
         String normalizedEmail = emailValidator.normalizeAndValidate(rawEmail);
         if (otpCode == null || !otpCode.trim().matches("^\\d{6}$")) {
             throw new BusinessException("Mã OTP phải gồm đúng 6 chữ số", HttpStatus.BAD_REQUEST, "INVALID_OTP_FORMAT");
         }
         String trimmedCode = otpCode.trim();
+
+        boolean allowed = otpAttemptService.checkAndRecordVerifyRateLimit(clientIp, ipVerifyLimit15m);
+        if (!allowed) {
+            throw new BusinessException(
+                    "Bạn đã thử xác thực quá nhiều lần từ địa chỉ này. Vui lòng thử lại sau ít phút.",
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "RATE_LIMIT_EXCEEDED"
+            );
+        }
 
         Optional<OtpEntity> opt = otpRepository
                 .findTopByEmailAndPurposeAndVerifiedFalseAndInvalidatedAtIsNullOrderByCreatedAtDescIdDesc(
@@ -135,29 +181,16 @@ public class OtpService {
                 );
 
         if (opt.isEmpty()) {
-            throw new BusinessException(
-                    "Không tìm thấy mã OTP nào đang chờ xác thực cho email này. Vui lòng bấm gửi mã mới.",
-                    HttpStatus.NOT_FOUND,
-                    "OTP_NOT_FOUND"
-            );
+            performDummyHmacComparison(normalizedEmail, trimmedCode);
+            throw uniformVerificationFailed();
         }
 
         OtpEntity entity = opt.get();
 
-        if (Boolean.TRUE.equals(otpRepository.isExpiredByDbClock(entity.getId()))) {
-            throw new BusinessException(
-                    "Mã OTP đã hết hạn (quá " + expirationMinutes + " phút). Vui lòng yêu cầu mã mới.",
-                    HttpStatus.BAD_REQUEST,
-                    "OTP_EXPIRED"
-            );
-        }
-
-        if (entity.getAttempts() >= entity.getMaxAttempts()) {
-            throw new BusinessException(
-                    "Bạn đã nhập sai quá số lần cho phép (" + entity.getMaxAttempts() + " lần). Mã này đã bị vô hiệu hóa.",
-                    HttpStatus.BAD_REQUEST,
-                    "MAX_ATTEMPTS_EXCEEDED"
-            );
+        if (Boolean.TRUE.equals(otpRepository.isExpiredByDbClock(entity.getId()))
+                || entity.getAttempts() >= entity.getMaxAttempts()) {
+            performDummyHmacComparison(normalizedEmail, trimmedCode);
+            throw uniformVerificationFailed();
         }
 
         String expectedHmac = computeOtpHmac(normalizedEmail, entity.getPurpose(), entity.getChallengeNonce(), trimmedCode);
@@ -167,31 +200,39 @@ public class OtpService {
         );
 
         if (!matches) {
-            int updatedAttempts = otpAttemptService.recordFailedAttempt(entity.getId());
-            if (updatedAttempts < 0 || updatedAttempts >= entity.getMaxAttempts()) {
-                throw new BusinessException(
-                        "Bạn đã nhập sai quá số lần cho phép (" + entity.getMaxAttempts() + " lần). Mã này đã bị vô hiệu hóa.",
-                        HttpStatus.BAD_REQUEST,
-                        "MAX_ATTEMPTS_EXCEEDED"
-                );
-            }
-            int remaining = entity.getMaxAttempts() - updatedAttempts;
-            throw new BusinessException(
-                    "Mã OTP không chính xác. Bạn còn " + remaining + " lần thử.",
-                    HttpStatus.BAD_REQUEST,
-                    "OTP_MISMATCH"
-            );
+            otpAttemptService.recordFailedAttempt(entity.getId());
+            throw uniformVerificationFailed();
         }
 
         boolean consumed = otpAttemptService.consumeAtomically(entity.getId(), expectedHmac);
         if (!consumed) {
-            throw new BusinessException(
-                    "Mã OTP đã được sử dụng, hết hạn hoặc bị thay thế. Vui lòng yêu cầu mã mới.",
-                    HttpStatus.BAD_REQUEST,
-                    "OTP_INVALID_OR_CONSUMED"
-            );
+            throw uniformVerificationFailed();
         }
 
         return normalizedEmail;
+    }
+
+    private void performDummyHmacComparison(String normalizedEmail, String trimmedCode) {
+        String dummy = computeOtpHmac(normalizedEmail, PURPOSE_LOGIN, DUMMY_NONCE, trimmedCode);
+        MessageDigest.isEqual(dummy.getBytes(StandardCharsets.UTF_8), DUMMY_HMAC_BYTES);
+    }
+
+    private BusinessException uniformVerificationFailed() {
+        return new BusinessException(
+                VERIFICATION_FAILED_MESSAGE,
+                HttpStatus.BAD_REQUEST,
+                VERIFICATION_FAILED_CODE
+        );
+    }
+
+    private BusinessException buildRateLimitException(OtpAttemptService.LimitRejection rejection) {
+        String message = switch (rejection) {
+            case EMAIL_COOLDOWN -> "Vui lòng chờ " + resendCooldownSeconds + " giây trước khi yêu cầu gửi lại mã OTP.";
+            case EMAIL_HOURLY -> "Bạn đã yêu cầu gửi mã quá " + hourlySendLimit + " lần trong 1 giờ qua. Vui lòng thử lại sau.";
+            case IP_HOURLY -> "Địa chỉ mạng của bạn đã gửi quá nhiều yêu cầu OTP trong 1 giờ qua. Vui lòng thử lại sau.";
+            case GLOBAL_HOURLY -> "Hệ thống gửi OTP đang tạm đạt giới hạn lưu lượng. Vui lòng thử lại sau ít phút.";
+            case NONE -> "Yêu cầu vượt quá giới hạn cho phép. Vui lòng thử lại sau.";
+        };
+        return new BusinessException(message, HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMIT_EXCEEDED");
     }
 }

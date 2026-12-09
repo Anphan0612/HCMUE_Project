@@ -62,7 +62,11 @@ class StudentEmailValidatorTest {
                 "Name <sv@student.hcmue.edu.vn>",
                 "sv@student.hcmue.edu.vn\r\nBcc: victim@example.invalid",
                 ".sv@student.hcmue.edu.vn",
-                "sv..1@student.hcmue.edu.vn"
+                "sv..1@student.hcmue.edu.vn",
+                "\u00A0sv@student.hcmue.edu.vn",
+                "sv\u200B@student.hcmue.edu.vn",
+                "\uFEFFsv@student.hcmue.edu.vn",
+                "sv\uFF20student.hcmue.edu.vn"
         }) {
             BusinessException ex = assertThrows(
                     BusinessException.class,

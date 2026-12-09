@@ -22,7 +22,7 @@ spring:
 
 server:
   port: 8080
-  forward-headers-strategy: framework
+  forward-headers-strategy: native
 
 app:
   auth:
@@ -34,7 +34,11 @@ app:
     hmac-secret: ${OTP_HMAC_SECRET:${JWT_SECRET}}
     expiration-minutes: 5
     max-attempts: 3
-    hourly-send-limit: 5
+    resend-cooldown-seconds: ${APP_OTP_RESEND_COOLDOWN_SECONDS:60}
+    hourly-send-limit: ${APP_OTP_HOURLY_SEND_LIMIT:5}
+    ip-hourly-send-limit: ${APP_OTP_IP_HOURLY_SEND_LIMIT:15}
+    ip-verify-limit-15m: ${APP_OTP_IP_VERIFY_LIMIT_15M:20}
+    global-hourly-send-limit: ${APP_OTP_GLOBAL_HOURLY_SEND_LIMIT:200}
   mail:
     from: ${APP_MAIL_FROM:no-reply@hcmue-nckh.invalid}
     allowlist-enabled: ${APP_MAIL_ALLOWLIST_ENABLED:false}

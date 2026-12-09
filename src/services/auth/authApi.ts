@@ -15,6 +15,7 @@ export interface ApiEnvelope<T> {
 export interface SendOtpResult {
   email: string;
   expiresInSeconds: number;
+  resendCooldownSeconds?: number;
 }
 
 export interface AuthSessionUser {

@@ -45,10 +45,10 @@ public class StudentEmailValidator {
             throw new BusinessException("Email không được để trống", HttpStatus.BAD_REQUEST, "INVALID_EMAIL");
         }
 
-        // Reject CRLF/control characters and display-name wrappers before trimming
+        // Reject control characters, non-ASCII Unicode (e.g. NBSP, zero-width, full-width @), and display-name wrappers
         for (int i = 0; i < rawEmail.length(); i++) {
             char c = rawEmail.charAt(i);
-            if (c < 0x20 || c == 0x7F || c == '<' || c == '>') {
+            if (c < 0x20 || c >= 0x7F || c == '<' || c == '>') {
                 throw new BusinessException("Định dạng email không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_EMAIL");
             }
         }
