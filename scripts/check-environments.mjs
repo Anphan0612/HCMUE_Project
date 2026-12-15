@@ -78,14 +78,21 @@ if (smoke) {
     const published = run([...args, 'port', 'web', '8080'], env);
     assert.match(published, /^127\.0\.0\.1:\d+$/);
     const base = `http://${published}`;
-    for (const [path, status] of [['/healthz', 200], ['/api/auth/me', 401],
-      ['/api/surveys', 200], ['/actuator/health', 404], ['/swagger-ui.html', 404]]) {
+    for (const [path, status] of [
+      ['/healthz', 200],
+      ['/api/auth/csrf', 200],
+      ['/api/auth/me', 401],
+      ['/api/surveys', 401],
+      ['/api/wallet/1', 401],
+      ['/actuator/health', 404],
+      ['/swagger-ui.html', 404],
+    ]) {
       const response = await fetch(base + path, {signal: AbortSignal.timeout(10_000)});
       assert.equal(response.status, status, path);
       if (path === '/api/surveys') {
         const body = await response.json();
-        assert.equal(body.success, true);
-        assert.ok(Array.isArray(body.data));
+        assert.equal(body.success, false);
+        assert.equal(body.errorCode, 'UNAUTHORIZED');
       }
     }
     console.log('PASS: non-root images start, PostgreSQL migration, readiness, nginx /api proxy and private management paths');

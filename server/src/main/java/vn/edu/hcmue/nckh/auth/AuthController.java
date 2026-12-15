@@ -3,21 +3,27 @@ package vn.edu.hcmue.nckh.auth;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.hcmue.nckh.auth.dto.AuthResponse;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpRequest;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpResponse;
 import vn.edu.hcmue.nckh.auth.dto.VerifyOtpRequest;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
+import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserService;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/auth")
-@Tag(name = "Authentication", description = "Xác thực quyền truy cập hộp thư sinh viên qua OTP và JWT")
+@Tag(name = "Authentication", description = "Xác thực quyền truy cập hộp thư sinh viên qua OTP và phiên HttpOnly Cookie")
 public class AuthController {
 
     private static final String VERIFIED_MAILBOX_DESCRIPTION =
@@ -25,19 +31,36 @@ public class AuthController {
 
     private final OtpService otpService;
     private final UserService userService;
-    private final JwtService jwtService;
+    private final SessionService sessionService;
+    private final AuthCookieHelper authCookieHelper;
     private final ClientIpResolver clientIpResolver;
 
     public AuthController(
             OtpService otpService,
             UserService userService,
-            JwtService jwtService,
+            SessionService sessionService,
+            AuthCookieHelper authCookieHelper,
             ClientIpResolver clientIpResolver
     ) {
         this.otpService = otpService;
         this.userService = userService;
-        this.jwtService = jwtService;
+        this.sessionService = sessionService;
+        this.authCookieHelper = authCookieHelper;
         this.clientIpResolver = clientIpResolver;
+    }
+
+    @GetMapping("/csrf")
+    @Operation(
+            summary = "Khởi tạo token CSRF cho SPA",
+            description = "Phát cookie XSRF-TOKEN (SameSite=Lax) và trả về tên header/giá trị token để gửi kèm các request thay đổi trạng thái."
+    )
+    public ResponseEntity<ApiResponse<Map<String, String>>> getCsrfToken(CsrfToken csrfToken) {
+        // Accessing getToken() forces Spring Security 6 deferred CsrfToken to emit Set-Cookie: XSRF-TOKEN
+        String tokenValue = csrfToken.getToken();
+        return ResponseEntity.ok(ApiResponse.ok(Map.of(
+                "headerName", csrfToken.getHeaderName(),
+                "token", tokenValue
+        )));
     }
 
     @PostMapping("/send-otp")
@@ -61,20 +84,40 @@ public class AuthController {
 
     @PostMapping("/verify-otp")
     @Operation(
-            summary = "Xác thực mã OTP và cấp JWT phiên đăng nhập",
-            description = "Tiêu thụ mã OTP một lần nguyên tử với thông báo lỗi chống dò tài khoản và trả về phiên đăng nhập. Không tự suy đoán MSSV/khoa từ email."
+            summary = "Xác thực mã OTP và thiết lập phiên đăng nhập HttpOnly cookie",
+            description = "Tiêu thụ mã OTP một lần nguyên tử, từ chối tài khoản đang khóa và cấp cookie phiên HCMUE_SESSION (không trả token qua JSON)."
     )
     public ResponseEntity<ApiResponse<AuthResponse>> verifyOtp(
             @Valid @RequestBody VerifyOtpRequest request,
-            HttpServletRequest httpRequest
+            HttpServletRequest httpRequest,
+            HttpServletResponse httpResponse
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
         String normalizedEmail = otpService.verifyOtp(request.email(), request.otpCode(), clientIp);
         User user = userService.getOrCreateStudentUser(normalizedEmail, request.fullName());
-        String token = jwtService.generateToken(user);
+
+        if (!user.isAccountActive()) {
+            authCookieHelper.clearSessionCookie(httpResponse);
+            throw new BusinessException(
+                    "Tài khoản hiện đang tạm khóa. Vui lòng liên hệ quản trị viên.",
+                    HttpStatus.FORBIDDEN,
+                    "ACCOUNT_LOCKED"
+            );
+        }
+
+        // Session fixation defense: revoke any pre-existing session cookie before issuing a new one
+        authCookieHelper.extractSessionToken(httpRequest)
+                .ifPresent(prior -> sessionService.revokeByRawToken(prior, SessionService.REVOKE_REASON_ROTATED_ON_LOGIN));
+
+        SessionService.IssuedSession issued = sessionService.createSession(
+                user,
+                clientIp,
+                httpRequest.getHeader("User-Agent")
+        );
+        authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 
         AuthResponse authResponse = new AuthResponse(
-                token,
+                null,
                 user.getId(),
                 user.getEmail(),
                 user.getFullName(),
@@ -90,24 +133,37 @@ public class AuthController {
         return ResponseEntity.ok(ApiResponse.ok(authResponse, "Xác thực OTP thành công."));
     }
 
+    @PostMapping("/logout")
+    @Operation(
+            summary = "Đăng xuất và thu hồi phiên đăng nhập tức thì",
+            description = "Đánh dấu phiên hiện tại đã thu hồi trong PostgreSQL và xóa cookie HCMUE_SESSION trên trình duyệt."
+    )
+    public ResponseEntity<ApiResponse<Map<String, Boolean>>> logout(
+            HttpServletRequest httpRequest,
+            HttpServletResponse httpResponse
+    ) {
+        authCookieHelper.extractSessionToken(httpRequest)
+                .ifPresent(token -> sessionService.revokeByRawToken(token, SessionService.REVOKE_REASON_LOGOUT));
+        authCookieHelper.clearSessionCookie(httpResponse);
+        return ResponseEntity.ok(ApiResponse.ok(Map.of("loggedOut", true), "Đã đăng xuất khỏi phiên hiện tại."));
+    }
+
     @GetMapping("/me")
-    @Operation(summary = "Lấy thông tin phiên đăng nhập hiện tại từ JWT token")
+    @Operation(summary = "Lấy thông tin phiên đăng nhập hiện tại từ HttpOnly cookie")
     public ResponseEntity<ApiResponse<AuthResponse>> getProfile(@AuthenticationPrincipal User currentUser) {
-        if (currentUser == null) {
-            return ResponseEntity.status(401).body(ApiResponse.error("Chưa đăng nhập", "UNAUTHORIZED"));
-        }
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
 
         AuthResponse res = new AuthResponse(
                 null,
-                currentUser.getId(),
-                currentUser.getEmail(),
-                currentUser.getFullName(),
-                currentUser.getMssv(),
-                currentUser.getBatch(),
-                currentUser.getAcademicYear(),
-                currentUser.getFacultyName(),
-                currentUser.getRole(),
-                currentUser.getTrustLevel(),
+                principal.getId(),
+                principal.getEmail(),
+                principal.getFullName(),
+                principal.getMssv(),
+                principal.getBatch(),
+                principal.getAcademicYear(),
+                principal.getFacultyName(),
+                principal.getRole(),
+                principal.getTrustLevel(),
                 VERIFIED_MAILBOX_DESCRIPTION
         );
         return ResponseEntity.ok(ApiResponse.ok(res));

@@ -4,8 +4,10 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import vn.edu.hcmue.nckh.auth.SessionService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -14,10 +16,16 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final StudentEmailValidator emailValidator;
+    private final SessionService sessionService;
 
-    public UserService(UserRepository userRepository, StudentEmailValidator emailValidator) {
+    public UserService(
+            UserRepository userRepository,
+            StudentEmailValidator emailValidator,
+            SessionService sessionService
+    ) {
         this.userRepository = userRepository;
         this.emailValidator = emailValidator;
+        this.sessionService = sessionService;
     }
 
     public Optional<User> findByEmail(String email) {
@@ -58,6 +66,31 @@ public class UserService {
                         .orElseThrow(() -> ex);
             }
         });
+    }
+
+    /**
+     * Locks an account and immediately revokes all active server-side sessions in the same transaction.
+     */
+    @Transactional
+    public User lockAccount(Long userId, String reason) {
+        User user = getById(userId);
+        user.setAccountStatus("LOCKED");
+        user.setLockedAt(Instant.now());
+        user.setLockReason(reason == null ? null : reason.trim());
+        user.setUpdatedAt(Instant.now());
+        User saved = userRepository.saveAndFlush(user);
+        sessionService.revokeAllForUser(userId, SessionService.REVOKE_REASON_ACCOUNT_LOCKED);
+        return saved;
+    }
+
+    @Transactional
+    public User unlockAccount(Long userId) {
+        User user = getById(userId);
+        user.setAccountStatus("ACTIVE");
+        user.setLockedAt(null);
+        user.setLockReason(null);
+        user.setUpdatedAt(Instant.now());
+        return userRepository.saveAndFlush(user);
     }
 
     @Transactional

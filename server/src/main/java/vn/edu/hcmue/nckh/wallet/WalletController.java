@@ -3,8 +3,11 @@ package vn.edu.hcmue.nckh.wallet;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
+import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.wallet.dto.WalletResponse;
 
 import java.util.List;
@@ -22,8 +25,12 @@ public class WalletController {
 
     @GetMapping("/{userId}")
     @Operation(summary = "Lấy thông tin ví và lịch sử giao dịch sổ cái")
-    public ResponseEntity<ApiResponse<WalletResponse>> getWallet(@PathVariable Long userId) {
-        Wallet wallet = walletService.getOrCreateWallet(userId);
+    public ResponseEntity<ApiResponse<WalletResponse>> getWallet(
+            @PathVariable Long userId,
+            @AuthenticationPrincipal User currentUser
+    ) {
+        PrincipalAssertions.requireSameUser(currentUser, userId);
+        Wallet wallet = walletService.getOrCreateWallet(currentUser.getId());
         List<Transaction> transactions = walletService.getTransactions(wallet.getId());
 
         WalletResponse res = new WalletResponse(
@@ -43,9 +50,11 @@ public class WalletController {
             @PathVariable Long userId,
             @RequestParam Long amount,
             @RequestParam(required = false) String referenceCode,
-            @RequestParam(required = false) String description
+            @RequestParam(required = false) String description,
+            @AuthenticationPrincipal User currentUser
     ) {
-        Wallet wallet = walletService.topup(userId, amount, referenceCode, description);
+        PrincipalAssertions.requireSameUser(currentUser, userId);
+        Wallet wallet = walletService.topup(currentUser.getId(), amount, referenceCode, description);
         return ResponseEntity.ok(ApiResponse.ok(wallet, "Nạp tiền thành công"));
     }
 
@@ -54,9 +63,11 @@ public class WalletController {
     public ResponseEntity<ApiResponse<String>> withdraw(
             @PathVariable Long userId,
             @RequestParam Long amount,
-            @RequestParam String bankInfo
+            @RequestParam String bankInfo,
+            @AuthenticationPrincipal User currentUser
     ) {
-        walletService.requestWithdrawal(userId, amount, bankInfo);
+        PrincipalAssertions.requireSameUser(currentUser, userId);
+        walletService.requestWithdrawal(currentUser.getId(), amount, bankInfo);
         return ResponseEntity.ok(ApiResponse.ok("Yêu cầu rút " + amount + "đ đã được ghi nhận vào hàng đợi chi trả đợt thứ Sáu.", "WITHDRAWAL_REQUESTED"));
     }
 }

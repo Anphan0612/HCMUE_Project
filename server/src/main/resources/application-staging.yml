@@ -12,6 +12,8 @@ spring:
             enable: ${SPRING_MAIL_SMTP_STARTTLS:true}
             required: ${SPRING_MAIL_SMTP_STARTTLS:true}
 app:
+  auth:
+    cookie-secure: ${APP_AUTH_COOKIE_SECURE:true}
   mail:
     allowlist-enabled: ${APP_MAIL_ALLOWLIST_ENABLED:true}
 

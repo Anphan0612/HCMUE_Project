@@ -2,6 +2,7 @@ package vn.edu.hcmue.nckh.infrastructure;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -18,6 +19,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import vn.edu.hcmue.nckh.auth.AuthCookieHelper;
 import vn.edu.hcmue.nckh.auth.OtpAttemptService;
 import vn.edu.hcmue.nckh.auth.OtpService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
@@ -38,13 +40,14 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * S1-05 & S2-01 PostgreSQL integration tests using @example.invalid with mocked JavaMailSender.
+ * S1-05, S2-01 & S2-02 PostgreSQL integration tests using @example.invalid with mocked JavaMailSender.
  * Never sends real emails or uses @student.hcmue.edu.vn addresses.
  */
 @SpringBootTest
@@ -82,6 +85,7 @@ class OtpFlowPostgreSqlIT {
     @BeforeEach
     void cleanAuthTables() {
         reset(mailSender);
+        jdbc.update("DELETE FROM auth_sessions");
         jdbc.update("DELETE FROM otp_rate_limit_events");
         jdbc.update("DELETE FROM otps");
         jdbc.update("DELETE FROM users WHERE email LIKE '%@example.invalid'");
@@ -94,6 +98,7 @@ class OtpFlowPostgreSqlIT {
     private String sendOtpAndCaptureCode(String rawEmail, String remoteAddr) throws Exception {
         ArgumentCaptor<SimpleMailMessage> captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr(remoteAddr);
                             return req;
@@ -130,7 +135,7 @@ class OtpFlowPostgreSqlIT {
     }
 
     @Test
-    void fullOtpFlowIssuesJwtVerifiesMeAndDoesNotInferProfileFields() throws Exception {
+    void fullOtpFlowIssuesHttpOnlySessionCookieVerifiesMeAndDoesNotInferProfileFields() throws Exception {
         String otp = sendOtpAndCaptureCode("Alice.Student@EXAMPLE.INVALID");
 
         // Verify DB stores keyed HMAC, not plaintext or unsalted SHA-256
@@ -144,12 +149,14 @@ class OtpFlowPostgreSqlIT {
         assertThat(storedHash).isNotEqualTo(otp).isNotEqualTo(plainSha256).hasSize(64);
 
         MvcResult verifyResult = mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ALICE.STUDENT@example.invalid\",\"otpCode\":\"" + otp + "\",\"fullName\":\"Alice Nguyen\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.email").value("alice.student@example.invalid"))
                 .andExpect(jsonPath("$.data.fullName").value("Alice Nguyen"))
+                .andExpect(jsonPath("$.data.token").doesNotExist())
                 .andExpect(jsonPath("$.data.mssv").doesNotExist())
                 .andExpect(jsonPath("$.data.batch").doesNotExist())
                 .andExpect(jsonPath("$.data.academicYear").doesNotExist())
@@ -158,10 +165,14 @@ class OtpFlowPostgreSqlIT {
                 .andReturn();
 
         JsonNode root = objectMapper.readTree(verifyResult.getResponse().getContentAsString());
-        String jwt = root.path("data").path("token").asText();
-        assertThat(jwt).isNotBlank();
+        assertThat(root.path("data").path("token").isNull() || root.path("data").path("token").isMissingNode()).isTrue();
 
-        mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + jwt))
+        Cookie sessionCookie = verifyResult.getResponse().getCookie(AuthCookieHelper.SESSION_COOKIE_NAME);
+        assertThat(sessionCookie).isNotNull();
+        assertThat(sessionCookie.isHttpOnly()).isTrue();
+        assertThat(sessionCookie.getValue()).isNotBlank();
+
+        mvc.perform(get("/api/auth/me").cookie(sessionCookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.email").value("alice.student@example.invalid"))
                 .andExpect(jsonPath("$.data.trustLevel").value(1));
@@ -170,12 +181,14 @@ class OtpFlowPostgreSqlIT {
     @Test
     void disallowedDomainsAreBlocked() throws Exception {
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"someone@gmail.com\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("DOMAIN_NOT_ALLOWED"));
 
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"staff@hcmue.edu.vn\"}"))
                 .andExpect(status().isForbidden())
@@ -188,6 +201,7 @@ class OtpFlowPostgreSqlIT {
         sendOtpAndCaptureCode(email);
 
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr("203.0.113.10");
                             return req;
@@ -218,6 +232,7 @@ class OtpFlowPostgreSqlIT {
 
         if (!firstOtp.equals(secondOtp)) {
             mvc.perform(post("/api/auth/verify-otp")
+                            .with(csrf())
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"email\":\"" + email + "\",\"otpCode\":\"" + firstOtp + "\"}"))
                     .andExpect(status().isBadRequest())
@@ -225,6 +240,7 @@ class OtpFlowPostgreSqlIT {
         }
 
         mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + email + "\",\"otpCode\":\"" + secondOtp + "\"}"))
                 .andExpect(status().isOk());
@@ -238,6 +254,7 @@ class OtpFlowPostgreSqlIT {
 
         for (int expectedAttempt = 1; expectedAttempt <= 3; expectedAttempt++) {
             mvc.perform(post("/api/auth/verify-otp")
+                            .with(csrf())
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"email\":\"" + email + "\",\"otpCode\":\"" + wrongOtp + "\"}"))
                     .andExpect(status().isBadRequest())
@@ -250,6 +267,7 @@ class OtpFlowPostgreSqlIT {
 
         // Even the real OTP must now fail with the exact same uniform error
         mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + email + "\",\"otpCode\":\"" + validOtp + "\"}"))
                 .andExpect(status().isBadRequest())
@@ -261,6 +279,7 @@ class OtpFlowPostgreSqlIT {
     void verifyErrorsAreUniformAndDoNotLeakChallengeOrAccountExistence() throws Exception {
         // 1. Unknown email with no OTP challenge
         MvcResult unknownEmailRes = mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"never-registered@example.invalid\",\"otpCode\":\"123456\"}"))
                 .andExpect(status().isBadRequest())
@@ -271,11 +290,13 @@ class OtpFlowPostgreSqlIT {
         String existingEmail = "existing@example.invalid";
         String otp = sendOtpAndCaptureCode(existingEmail);
         mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + existingEmail + "\",\"otpCode\":\"" + otp + "\"}"))
                 .andExpect(status().isOk());
 
         MvcResult consumedRes = mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + existingEmail + "\",\"otpCode\":\"" + otp + "\"}"))
                 .andExpect(status().isBadRequest())
@@ -288,6 +309,7 @@ class OtpFlowPostgreSqlIT {
         jdbc.update("UPDATE otps SET expires_at = clock_timestamp() - interval '1 second' WHERE email = ?", expiredEmail);
 
         MvcResult expiredRes = mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + expiredEmail + "\",\"otpCode\":\"" + expiredOtp + "\"}"))
                 .andExpect(status().isBadRequest())
@@ -300,6 +322,7 @@ class OtpFlowPostgreSqlIT {
         String wrongOtp = realOtp.equals("000000") ? "111111" : "000000";
 
         MvcResult wrongRes = mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + wrongEmail + "\",\"otpCode\":\"" + wrongOtp + "\"}"))
                 .andExpect(status().isBadRequest())
@@ -439,6 +462,7 @@ class OtpFlowPostgreSqlIT {
         doThrow(new MailSendException("SMTP down")).when(mailSender).send(any(SimpleMailMessage.class));
 
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr("203.0.113.40");
                             return req;
@@ -482,6 +506,7 @@ class OtpFlowPostgreSqlIT {
         ageEmailSendBeyondCooldown(email);
 
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + email + "\"}"))
                 .andExpect(status().isTooManyRequests())
@@ -495,6 +520,7 @@ class OtpFlowPostgreSqlIT {
         for (int i = 0; i < 15; i++) {
             final int idx = i;
             mvc.perform(post("/api/auth/send-otp")
+                            .with(csrf())
                             .with(req -> {
                                 req.setRemoteAddr(sendIp);
                                 return req;
@@ -506,6 +532,7 @@ class OtpFlowPostgreSqlIT {
         }
 
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr(sendIp);
                             return req;
@@ -521,6 +548,7 @@ class OtpFlowPostgreSqlIT {
         for (int i = 0; i < 20; i++) {
             final int idx = i;
             mvc.perform(post("/api/auth/verify-otp")
+                            .with(csrf())
                             .with(req -> {
                                 req.setRemoteAddr(verifyIp);
                                 return req;
@@ -533,6 +561,7 @@ class OtpFlowPostgreSqlIT {
         }
 
         mvc.perform(post("/api/auth/verify-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr(verifyIp);
                             return req;
@@ -558,6 +587,7 @@ class OtpFlowPostgreSqlIT {
 
         // 201st global send from a brand-new email & IP is blocked
         mvc.perform(post("/api/auth/send-otp")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr("203.0.113.81");
                             return req;

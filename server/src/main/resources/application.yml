@@ -27,6 +27,10 @@ server:
 app:
   auth:
     allowed-email-domains: ${APP_AUTH_ALLOWED_EMAIL_DOMAINS:student.hcmue.edu.vn}
+    cookie-secure: ${APP_AUTH_COOKIE_SECURE:false}
+    session-hmac-secret: ${SESSION_HMAC_SECRET:${JWT_SECRET}}
+    session-idle-minutes: ${APP_AUTH_SESSION_IDLE_MINUTES:480}
+    session-max-hours: ${APP_AUTH_SESSION_MAX_HOURS:24}
   jwt:
     secret: ${JWT_SECRET}
     expiration-ms: 86400000
