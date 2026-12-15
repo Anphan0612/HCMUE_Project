@@ -44,7 +44,9 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
   const [fullName, setFullName] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [expiresInSeconds, setExpiresInSeconds] = useState<number>(300);
+  const [resendRemainingSeconds, setResendRemainingSeconds] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [verifyingSession, setVerifyingSession] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -102,6 +104,15 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
     }
   }, [isOpen, sessionUser, step]);
 
+  // 1-second resend cooldown ticker (not inside aria-live to avoid per-second screen-reader spam)
+  useEffect(() => {
+    if (resendRemainingSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendRemainingSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendRemainingSeconds > 0]);
+
   const handleDialogClose = () => {
     const dialog = dialogRef.current;
     if (dialog) {
@@ -127,6 +138,7 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
       const result = await requestStudentOtp(trimmed);
       setNormalizedEmail(result.data.email);
       setExpiresInSeconds(result.data.expiresInSeconds);
+      setResendRemainingSeconds(result.data.resendCooldownSeconds ?? 60);
       setOtpCode('');
       setStep('otp');
       setStatusMessage(result.message);
@@ -139,6 +151,35 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
       emailInputRef.current?.focus();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    const targetEmail = (normalizedEmail || email).trim();
+    if (!targetEmail || resending || submitting || resendRemainingSeconds > 0) {
+      return;
+    }
+
+    setResending(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const result = await requestStudentOtp(targetEmail);
+      setNormalizedEmail(result.data.email);
+      setExpiresInSeconds(result.data.expiresInSeconds);
+      setResendRemainingSeconds(result.data.resendCooldownSeconds ?? 60);
+      setOtpCode('');
+      setStatusMessage('Đã gửi mã OTP mới. Mã trước đó đã bị vô hiệu hóa.');
+      requestAnimationFrame(() => otpInputRef.current?.focus());
+    } catch (err) {
+      if (err instanceof AuthApiError) {
+        setErrorMessage(err.message);
+      } else {
+        setErrorMessage('Không thể kết nối máy chủ xác thực (/api/auth/send-otp).');
+      }
+    } finally {
+      setResending(false);
     }
   };
 
@@ -199,6 +240,7 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
     clearAccessToken();
     setStep('email');
     setOtpCode('');
+    setResendRemainingSeconds(0);
     setErrorMessage(null);
     setStatusMessage('Đã đăng xuất khỏi phiên hiện tại.');
     onSignedOut();
@@ -415,20 +457,34 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('email');
-                  setErrorMessage(null);
-                  setStatusMessage(null);
-                }}
-                className="min-h-11 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              >
-                Đổi email / Gửi lại
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('email');
+                    setErrorMessage(null);
+                    setStatusMessage(null);
+                  }}
+                  className="min-h-11 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  Đổi email
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResendOtp}
+                  disabled={resending || submitting || resendRemainingSeconds > 0}
+                  className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {resending
+                    ? 'Đang gửi lại...'
+                    : resendRemainingSeconds > 0
+                      ? `Gửi mã mới (${resendRemainingSeconds}s)`
+                      : 'Gửi mã mới'}
+                </button>
+              </div>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || resending}
                 className="min-h-11 rounded-lg bg-indigo-950 px-5 py-2 text-sm font-medium text-white hover:bg-indigo-900 disabled:opacity-60"
               >
                 {submitting ? 'Đang xác minh...' : 'Xác minh & Đăng nhập'}

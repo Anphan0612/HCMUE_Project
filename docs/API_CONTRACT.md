@@ -20,8 +20,8 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 
 | Method / path | Input hiện có | Hành vi / giới hạn hiện tại | Nguồn |
 |---|---|---|---|
-| `POST /api/auth/send-otp` | JSON `email` | *(S1-05)* Chuẩn hóa và kiểm tra đúng miền `@student.hcmue.edu.vn` (`StudentEmailValidator`); vô hiệu hóa mã cũ, lưu HMAC-SHA256 + nonce, giới hạn 5 lần/giờ; gửi SMTP ngoài transaction và **fail-closed** (`503 MAIL_DELIVERY_FAILED` / `403 RECIPIENT_NOT_ALLOWLISTED`), không log OTP. Trả `SendOtpResponse { email, expiresInSeconds }`. | `auth/AuthController.java`, `auth/OtpService.java`, `auth/OtpAttemptService.java`, `mail/MailService.java` |
-| `POST /api/auth/verify-otp` | JSON `email`, `otpCode`, `fullName` tùy chọn | *(S1-05)* Tiêu thụ OTP một lần nguyên tử theo `clock_timestamp()`, giữ bền bộ đếm sai (`REQUIRES_NEW`, tối đa 3 lần). Tạo/lấy user chỉ theo email chuẩn hóa (**không** tự suy MSSV/khoa/năm hay nâng trust whitelist); cấp JWT chuyển tiếp (`trustLevel = 1`). | `auth/AuthController.java`, `auth/OtpService.java`, `user/UserService.java` |
+| `POST /api/auth/send-otp` | JSON `email` | *(S1-05 + S2-01)* Chuẩn hóa và kiểm tra đúng miền `@student.hcmue.edu.vn` (`StudentEmailValidator`, chặn ký tự điều khiển/Unicode ngoài ASCII); khóa advisory PostgreSQL tuần tự (`GLOBAL → IP → EMAIL`) + partial unique index đảm bảo chỉ 1 mã active; rate limit phân tầng lưu tại `otp_rate_limit_events` (cooldown 60s/email, 5 lần/giờ/email, 15 lần/giờ/IP, 200 lần/giờ toàn hệ thống; dùng `server.forward-headers-strategy=native` chống giả mạo `X-Forwarded-For`); lưu HMAC-SHA256 + nonce theo `clock_timestamp()`; gửi SMTP ngoài transaction và **fail-closed** (`503 MAIL_DELIVERY_FAILED` / `403 RECIPIENT_NOT_ALLOWLISTED`, đánh dấu `invalidated_at` thay vì xóa bản ghi, không log OTP). Trả `SendOtpResponse { email, expiresInSeconds, resendCooldownSeconds }`. | `auth/AuthController.java`, `auth/ClientIpResolver.java`, `auth/OtpService.java`, `auth/OtpAttemptService.java`, `mail/MailService.java` |
+| `POST /api/auth/verify-otp` | JSON `email`, `otpCode`, `fullName` tùy chọn | *(S1-05 + S2-01)* Rate limit theo IP (`20 lần/15 phút/IP`, `429 RATE_LIMIT_EXCEEDED`); tiêu thụ OTP một lần nguyên tử theo `clock_timestamp()`, giữ bền bộ đếm sai (`REQUIRES_NEW`, tối đa 3 lần). Toàn bộ lỗi xác minh (không tìm thấy, hết hạn, sai mã, vượt số lần, đã dùng) trả thống nhất **`400 OTP_VERIFICATION_FAILED`** kèm so sánh HMAC giả thời gian hằng khi thiếu challenge để không lộ tồn tại tài khoản/challenge. Tạo/lấy user chỉ theo email chuẩn hóa (**không** tự suy MSSV/khoa/năm hay nâng trust whitelist); cấp JWT chuyển tiếp (`trustLevel = 1`). | `auth/AuthController.java`, `auth/ClientIpResolver.java`, `auth/OtpService.java`, `auth/OtpAttemptService.java`, `user/UserService.java` |
 | `GET /api/auth/me` | Bearer JWT | Trả `AuthResponse`, `token: null`; controller trả 401 nếu principal null. FE giữ JWT trong bộ nhớ RAM (`src/services/auth/authApi.ts`), chưa dùng cookie/thu hồi phiên (chờ S2-02). | `auth/AuthController.java` |
 | `GET /api/surveys` | Không có filter/pagination trong handler | Danh sách entity có status `ACTIVE`; không phải danh sách đã kiểm duyệt. | `survey/SurveyController.java`, `survey/SurveyService.java` |
 | `GET /api/surveys/{id}` | Path `id` | Trả entity theo ID, không lọc visibility/ownership; entity có getter `secretCompletionCode`. | `survey/SurveyController.java`, `survey/Survey.java` |
@@ -41,7 +41,7 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 
 `common/dto/ApiResponse.java` định nghĩa **`ok(T data, String message)`**, envelope gồm `success`, `message`, `data`, `errorCode`, `timestamp`.
 
-*(Đã sửa ở S1-05)* `POST /api/auth/send-otp` hiện trả đúng thứ tự `ApiResponse.ok(SendOtpResponse, message)`:
+*(Đã cập nhật ở S1-05 / S2-01)* `POST /api/auth/send-otp` trả đúng thứ tự `ApiResponse.ok(SendOtpResponse, message)`:
 
 ```json
 {
@@ -49,10 +49,11 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
   "message": "Mã xác thực OTP đã được gửi đến hộp thư sinh viên của bạn.",
   "data": {
     "email": "sv@student.hcmue.edu.vn",
-    "expiresInSeconds": 300
+    "expiresInSeconds": 300,
+    "resendCooldownSeconds": 60
   },
   "errorCode": null,
-  "timestamp": "2026-12-04T00:00:00Z"
+  "timestamp": "2026-12-09T00:00:00Z"
 }
 ```
 
