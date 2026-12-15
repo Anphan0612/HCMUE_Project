@@ -27,7 +27,6 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -147,8 +146,11 @@ class SessionLifecyclePostgreSqlIT {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
 
+        Cookie xsrf = fetchCsrfCookie();
+
         mvc.perform(post("/api/surveys?creatorId=1")
-                        .with(csrf())
+                        .cookie(xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isUnauthorized())
@@ -158,7 +160,9 @@ class SessionLifecyclePostgreSqlIT {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
 
-        mvc.perform(post("/api/wallet/1/topup?amount=50000").with(csrf()))
+        mvc.perform(post("/api/wallet/1/topup?amount=50000")
+                        .cookie(xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
     }
