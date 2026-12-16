@@ -38,8 +38,11 @@ class PostgreSqlSmokeIT {
         assertThat(jdbc.queryForObject(
                 "select count(*) from flyway_schema_history where version = '3' and success = true",
                 Integer.class)).isEqualTo(1);
-        for (String table : new String[]{"users", "otps", "otp_rate_limit_events", "whitelist_students", "wallets",
-                "transactions", "surveys", "submissions"}) {
+        assertThat(jdbc.queryForObject(
+                "select count(*) from flyway_schema_history where version = '4' and success = true",
+                Integer.class)).isEqualTo(1);
+        for (String table : new String[]{"users", "auth_sessions", "otps", "otp_rate_limit_events",
+                "whitelist_students", "wallets", "transactions", "surveys", "submissions"}) {
             assertThat(jdbc.queryForObject(
                     "select count(*) from information_schema.tables where table_schema = 'public' and table_name = ?",
                     Integer.class, table)).as(table).isEqualTo(1);
@@ -58,6 +61,8 @@ class PostgreSqlSmokeIT {
 
     @Test
     void managementEndpointsOtherThanHealthAreNotPublic() throws Exception {
-        mvc.perform(get("/actuator/env")).andExpect(status().isForbidden());
+        mvc.perform(get("/actuator/env"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
     }
 }

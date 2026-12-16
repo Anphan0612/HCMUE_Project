@@ -30,6 +30,10 @@ springdoc:
   swagger-ui:
     enabled: false
 
+app:
+  auth:
+    cookie-secure: ${APP_AUTH_COOKIE_SECURE:true}
+
 logging:
   level:
     vn.edu.hcmue.nckh: INFO

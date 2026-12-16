@@ -21,7 +21,14 @@ public class CorsConfig {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowCredentials(true);
         config.setAllowedOrigins(Arrays.stream(allowedOrigins.split(",")).map(String::trim).toList());
-        config.setAllowedHeaders(List.of("*"));
+        // Explicit headers required when allowCredentials(true) so X-XSRF-TOKEN is permitted
+        config.setAllowedHeaders(List.of(
+                "Content-Type",
+                "X-XSRF-TOKEN",
+                "Accept",
+                "X-Requested-With",
+                "Authorization"
+        ));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

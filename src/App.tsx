@@ -19,7 +19,7 @@ import { Footer } from './components/Footer';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
 import { StudentOtpLoginModal } from './components/StudentOtpLoginModal';
-import { AuthSessionUser } from './services/auth/authApi';
+import { AuthSessionUser, fetchCurrentSession } from './services/auth/authApi';
 
 import { HomePage } from './pages/HomePage';
 import { ActivitiesPage } from './pages/ActivitiesPage';
@@ -45,6 +45,21 @@ export default function App() {
   const [isAuthTestModalOpen, setIsAuthTestModalOpen] = useState(false);
   const [isOtpLoginModalOpen, setIsOtpLoginModalOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
+
+  // Restore server-backed HttpOnly cookie session across page reloads (ADR-001 §5)
+  useEffect(() => {
+    let active = true;
+    fetchCurrentSession()
+      .then((user) => {
+        if (active) setSessionUser(user);
+      })
+      .catch(() => {
+        if (active) setSessionUser(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Smooth scroll to top when changing pages
   useEffect(() => {

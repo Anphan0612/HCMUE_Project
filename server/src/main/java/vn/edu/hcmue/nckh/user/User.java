@@ -28,6 +28,15 @@ public class User {
     @Column(nullable = false)
     private Integer trustLevel = 0;
 
+    @Column(name = "account_status", nullable = false, length = 32)
+    private String accountStatus = "ACTIVE";
+
+    @Column(name = "locked_at")
+    private Instant lockedAt;
+
+    @Column(name = "lock_reason", length = 500)
+    private String lockReason;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -45,6 +54,7 @@ public class User {
         this.facultyName = facultyName;
         this.role = "STUDENT";
         this.trustLevel = 1;
+        this.accountStatus = "ACTIVE";
         this.createdAt = Instant.now();
         this.updatedAt = Instant.now();
     }
@@ -68,6 +78,13 @@ public class User {
     public void setRole(String role) { this.role = role; }
     public Integer getTrustLevel() { return trustLevel; }
     public void setTrustLevel(Integer trustLevel) { this.trustLevel = trustLevel; }
+    public String getAccountStatus() { return accountStatus; }
+    public void setAccountStatus(String accountStatus) { this.accountStatus = accountStatus; }
+    public Instant getLockedAt() { return lockedAt; }
+    public void setLockedAt(Instant lockedAt) { this.lockedAt = lockedAt; }
+    public String getLockReason() { return lockReason; }
+    public void setLockReason(String lockReason) { this.lockReason = lockReason; }
+    public boolean isAccountActive() { return "ACTIVE".equalsIgnoreCase(this.accountStatus); }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

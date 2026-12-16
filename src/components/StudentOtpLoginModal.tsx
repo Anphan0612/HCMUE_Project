@@ -3,8 +3,8 @@ import { Mail, KeyRound, ShieldCheck, AlertCircle, CheckCircle2, X, LogOut, Refr
 import {
   AuthApiError,
   AuthSessionUser,
-  clearAccessToken,
   fetchCurrentSession,
+  logoutStudentSession,
   requestStudentOtp,
   verifyStudentOtp,
 } from '../services/auth/authApi';
@@ -48,6 +48,7 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const [verifyingSession, setVerifyingSession] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -227,6 +228,9 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
       setStatusMessage('Phiên đăng nhập hợp lệ (/api/auth/me → 200 OK).');
     } catch (err) {
       if (err instanceof AuthApiError) {
+        if (err.status === 401) {
+          onSignedOut();
+        }
         setErrorMessage(err.message);
       } else {
         setErrorMessage('Không thể kiểm tra phiên với máy chủ.');
@@ -236,12 +240,20 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
     }
   };
 
-  const handleSignOut = () => {
-    clearAccessToken();
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await logoutStudentSession();
+    } catch {
+      // Clear local UI session even if the server cookie already expired
+    } finally {
+      setSigningOut(false);
+    }
     setStep('email');
     setOtpCode('');
     setResendRemainingSeconds(0);
-    setErrorMessage(null);
     setStatusMessage('Đã đăng xuất khỏi phiên hiện tại.');
     onSignedOut();
   };
@@ -337,10 +349,11 @@ export const StudentOtpLoginModal: React.FC<StudentOtpLoginModalProps> = ({
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+                disabled={signingOut || verifyingSession}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60"
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
-                Đăng xuất
+                {signingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}
               </button>
             </div>
           </div>
