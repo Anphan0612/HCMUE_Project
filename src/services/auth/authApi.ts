@@ -27,6 +27,9 @@ export interface AuthSessionUser {
   batch: number | null;
   academicYear: number | null;
   facultyName: string | null;
+  majorName?: string | null;
+  advisorName?: string | null;
+  profileSelfDeclared?: boolean;
   role: string;
   trustLevel: number;
   trustLevelDescription: string;
@@ -67,7 +70,7 @@ function readCookie(name: string): string | null {
   return null;
 }
 
-async function parseJsonEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
+export async function parseJsonEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
   let payload: ApiEnvelope<T> | null = null;
   try {
     payload = (await response.json()) as ApiEnvelope<T>;
@@ -106,7 +109,11 @@ async function fetchCsrfToken(forceRefresh = false): Promise<string> {
   return readCookie('XSRF-TOKEN') || envelope.data?.token || '';
 }
 
-async function postWithCsrf<T>(url: string, body?: unknown): Promise<ApiEnvelope<T>> {
+export async function requestWithCsrf<T>(
+  method: 'POST' | 'PUT' | 'DELETE',
+  url: string,
+  body?: unknown
+): Promise<ApiEnvelope<T>> {
   const send = async (csrfToken: string) => {
     const headers: Record<string, string> = {};
     if (body !== undefined) {
@@ -116,7 +123,7 @@ async function postWithCsrf<T>(url: string, body?: unknown): Promise<ApiEnvelope
       headers['X-XSRF-TOKEN'] = csrfToken;
     }
     return fetch(url, {
-      method: 'POST',
+      method,
       credentials: 'same-origin',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -147,7 +154,7 @@ export async function requestStudentOtp(email: string): Promise<{
   data: SendOtpResult;
   message: string;
 }> {
-  const envelope = await postWithCsrf<SendOtpResult>('/api/auth/send-otp', { email });
+  const envelope = await requestWithCsrf<SendOtpResult>('POST', '/api/auth/send-otp', { email });
   return {
     data: envelope.data as SendOtpResult,
     message: envelope.message,
@@ -159,7 +166,7 @@ export async function verifyStudentOtp(params: {
   otpCode: string;
   fullName?: string;
 }): Promise<{ user: AuthSessionUser; message: string }> {
-  const envelope = await postWithCsrf<VerifyOtpResult>('/api/auth/verify-otp', {
+  const envelope = await requestWithCsrf<VerifyOtpResult>('POST', '/api/auth/verify-otp', {
     email: params.email,
     otpCode: params.otpCode,
     fullName: params.fullName?.trim() || undefined,
@@ -173,7 +180,7 @@ export async function verifyStudentOtp(params: {
 }
 
 export async function logoutStudentSession(): Promise<void> {
-  await postWithCsrf<{ loggedOut: boolean }>('/api/auth/logout');
+  await requestWithCsrf<{ loggedOut: boolean }>('POST', '/api/auth/logout');
 }
 
 export async function fetchCurrentSession(): Promise<AuthSessionUser> {

@@ -22,6 +22,15 @@ public class User {
     private Integer academicYear;
     private String facultyName;
 
+    @Column(name = "major_name", length = 255)
+    private String majorName;
+
+    @Column(name = "advisor_name", length = 255)
+    private String advisorName;
+
+    @Column(name = "profile_self_declared", nullable = false)
+    private boolean profileSelfDeclared = true;
+
     @Column(nullable = false)
     private String role = "STUDENT";
 
@@ -52,6 +61,7 @@ public class User {
         this.batch = batch;
         this.academicYear = academicYear;
         this.facultyName = facultyName;
+        this.profileSelfDeclared = true;
         this.role = "STUDENT";
         this.trustLevel = 1;
         this.accountStatus = "ACTIVE";
@@ -74,6 +84,12 @@ public class User {
     public void setAcademicYear(Integer academicYear) { this.academicYear = academicYear; }
     public String getFacultyName() { return facultyName; }
     public void setFacultyName(String facultyName) { this.facultyName = facultyName; }
+    public String getMajorName() { return majorName; }
+    public void setMajorName(String majorName) { this.majorName = majorName; }
+    public String getAdvisorName() { return advisorName; }
+    public void setAdvisorName(String advisorName) { this.advisorName = advisorName; }
+    public boolean isProfileSelfDeclared() { return profileSelfDeclared; }
+    public void setProfileSelfDeclared(boolean profileSelfDeclared) { this.profileSelfDeclared = profileSelfDeclared; }
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
     public Integer getTrustLevel() { return trustLevel; }
