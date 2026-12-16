@@ -109,7 +109,7 @@ public class SecurityConfig {
                     if (swaggerEnabled) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
-                    // /api/auth/me, /api/surveys/**, /api/wallet/** and all other endpoints require a valid session
+                    // /api/auth/me, /api/users/**, /api/groups/**, /api/surveys/**, /api/wallet/** and all other endpoints require a valid session
                     auth.anyRequest().authenticated();
                 })
                 .addFilterBefore(sessionAuthFilter, UsernamePasswordAuthenticationFilter.class);

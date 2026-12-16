@@ -14,6 +14,7 @@ import {
   Home,
   ShieldCheck,
   UserCheck,
+  UserCog,
   LogIn
 } from 'lucide-react';
 import { PageType } from '../types';
@@ -27,6 +28,7 @@ interface HeaderProps {
   onOpenAuthTestHarness?: () => void;
   sessionUser?: AuthSessionUser | null;
   onOpenOtpLogin?: () => void;
+  onOpenProfileModal?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -37,6 +39,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAuthTestHarness,
   sessionUser,
   onOpenOtpLogin,
+  onOpenProfileModal,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -146,6 +149,18 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {sessionUser && onOpenProfileModal && (
+              <button
+                type="button"
+                onClick={onOpenProfileModal}
+                className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs shrink-0"
+                title="Cập nhật hồ sơ tự khai và nhóm nghiên cứu"
+              >
+                <UserCog className="w-4 h-4 text-indigo-800" aria-hidden="true" />
+                <span className="hidden sm:inline">Hồ sơ &amp; Nhóm</span>
+              </button>
+            )}
+
             {onOpenAuthTestHarness && (
               <button
                 onClick={onOpenAuthTestHarness}
@@ -225,7 +240,7 @@ export const Header: React.FC<HeaderProps> = ({
             })}
 
             {onOpenOtpLogin && (
-              <div className="pt-2 border-t border-slate-100">
+              <div className="pt-2 border-t border-slate-100 space-y-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -250,6 +265,19 @@ export const Header: React.FC<HeaderProps> = ({
                     </>
                   )}
                 </button>
+                {sessionUser && onOpenProfileModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenProfileModal();
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors shadow-xs"
+                  >
+                    <UserCog className="w-4 h-4 text-indigo-800" aria-hidden="true" />
+                    <span>Hồ sơ tự khai &amp; Nhóm NCKH</span>
+                  </button>
+                )}
               </div>
             )}
 

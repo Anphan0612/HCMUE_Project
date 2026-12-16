@@ -1,11 +1,12 @@
 package vn.edu.hcmue.nckh.user;
 
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.auth.SessionService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.user.dto.UpdateStudentProfileRequest;
 
 import java.time.Instant;
 import java.util.Locale;
@@ -41,31 +42,58 @@ public class UserService {
     }
 
     /**
-     * Fetches or creates a student account using only normalized email.
-     * Per ADR-001 §3, MSSV/faculty/batch/academicYear are never inferred from email local-part.
+     * Atomically fetches or creates a student account using only normalized email.
+     * Uses PostgreSQL ON CONFLICT DO NOTHING so concurrent requests never abort transactions,
+     * and never infers MSSV/faculty/major/academicYear from email local-part.
      */
     @Transactional
     public User getOrCreateStudentUser(String rawEmail, String fullName) {
         String normalizedEmail = emailValidator.normalizeAndValidate(rawEmail);
         return userRepository.findByEmail(normalizedEmail).orElseGet(() -> {
-            String displayName = (fullName != null && !fullName.isBlank())
-                    ? fullName.trim()
-                    : "Sinh viên";
-            User newUser = new User(
-                    normalizedEmail,
-                    displayName,
-                    null,
-                    null,
-                    null,
-                    null
-            );
-            try {
-                return userRepository.saveAndFlush(newUser);
-            } catch (DataIntegrityViolationException ex) {
-                return userRepository.findByEmail(normalizedEmail)
-                        .orElseThrow(() -> ex);
-            }
+            String trimmedName = trimToNull(fullName);
+            String displayName = trimmedName != null ? trimmedName : "Sinh viên";
+            userRepository.insertStudentIfAbsent(normalizedEmail, displayName);
+            return userRepository.findByEmail(normalizedEmail)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Không thể khởi tạo hoặc truy xuất tài khoản sau upsert nguyên tử"));
         });
+    }
+
+    /**
+     * Fetches the authenticated user's fresh profile from the database without trusting principal cache staleness.
+     */
+    @Transactional(readOnly = true)
+    public User getAuthenticatedProfile(User currentUser) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        return getById(principal.getId());
+    }
+
+    /**
+     * Updates only self-declared profile attributes for the authenticated user.
+     * Email, role, trustLevel, and accountStatus are never mutable through this path.
+     */
+    @Transactional
+    public User updateSelfDeclaredProfile(User currentUser, UpdateStudentProfileRequest request) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        User managed = getById(principal.getId());
+        String normalizedName = trimToNull(request.fullName());
+        if (normalizedName == null || normalizedName.length() < 2) {
+            throw new BusinessException(
+                    "Họ và tên phải có ít nhất 2 ký tự",
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR"
+            );
+        }
+
+        managed.setFullName(normalizedName);
+        managed.setMssv(trimToNull(request.mssv()));
+        managed.setMajorName(trimToNull(request.majorName()));
+        managed.setFacultyName(trimToNull(request.facultyName()));
+        managed.setAcademicYear(request.academicYear());
+        managed.setAdvisorName(trimToNull(request.advisorName()));
+        managed.setProfileSelfDeclared(true);
+        managed.setUpdatedAt(Instant.now());
+        return userRepository.saveAndFlush(managed);
     }
 
     /**
@@ -76,7 +104,7 @@ public class UserService {
         User user = getById(userId);
         user.setAccountStatus("LOCKED");
         user.setLockedAt(Instant.now());
-        user.setLockReason(reason == null ? null : reason.trim());
+        user.setLockReason(trimToNull(reason));
         user.setUpdatedAt(Instant.now());
         User saved = userRepository.saveAndFlush(user);
         sessionService.revokeAllForUser(userId, SessionService.REVOKE_REASON_ACCOUNT_LOCKED);
@@ -98,5 +126,13 @@ public class UserService {
         User user = getById(userId);
         user.setTrustLevel(level);
         return userRepository.save(user);
+    }
+
+    static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

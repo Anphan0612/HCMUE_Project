@@ -19,6 +19,7 @@ import { Footer } from './components/Footer';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
 import { StudentOtpLoginModal } from './components/StudentOtpLoginModal';
+import { StudentProfileModal } from './components/StudentProfileModal';
 import { AuthSessionUser, fetchCurrentSession } from './services/auth/authApi';
 
 import { HomePage } from './pages/HomePage';
@@ -44,6 +45,7 @@ export default function App() {
   const [isNewSurveyModalOpen, setIsNewSurveyModalOpen] = useState(false);
   const [isAuthTestModalOpen, setIsAuthTestModalOpen] = useState(false);
   const [isOtpLoginModalOpen, setIsOtpLoginModalOpen] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
 
   // Restore server-backed HttpOnly cookie session across page reloads (ADR-001 §5)
@@ -124,6 +126,7 @@ export default function App() {
         onOpenAuthTestHarness={() => setIsAuthTestModalOpen(true)}
         sessionUser={sessionUser}
         onOpenOtpLogin={() => setIsOtpLoginModalOpen(true)}
+        onOpenProfileModal={() => setIsProfileModalOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -200,7 +203,22 @@ export default function App() {
         onClose={() => setIsOtpLoginModalOpen(false)}
         sessionUser={sessionUser}
         onAuthenticated={(user) => setSessionUser(user)}
-        onSignedOut={() => setSessionUser(null)}
+        onSignedOut={() => {
+          setSessionUser(null);
+          setIsProfileModalOpen(false);
+        }}
+      />
+
+      {/* Self-Declared Profile & Research Group Modal (S2-03) */}
+      <StudentProfileModal
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+        sessionUser={sessionUser}
+        onProfileUpdated={(updatedUser) => setSessionUser(updatedUser)}
+        onSessionExpired={() => {
+          setSessionUser(null);
+          setIsProfileModalOpen(false);
+        }}
       />
 
       {/* Auth & Demographic Classification Test Harness Modal */}

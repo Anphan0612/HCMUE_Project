@@ -116,19 +116,7 @@ public class AuthController {
         );
         authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 
-        AuthResponse authResponse = new AuthResponse(
-                null,
-                user.getId(),
-                user.getEmail(),
-                user.getFullName(),
-                user.getMssv(),
-                user.getBatch(),
-                user.getAcademicYear(),
-                user.getFacultyName(),
-                user.getRole(),
-                user.getTrustLevel(),
-                VERIFIED_MAILBOX_DESCRIPTION
-        );
+        AuthResponse authResponse = toAuthResponse(user);
 
         return ResponseEntity.ok(ApiResponse.ok(authResponse, "Xác thực OTP thành công."));
     }
@@ -152,20 +140,25 @@ public class AuthController {
     @Operation(summary = "Lấy thông tin phiên đăng nhập hiện tại từ HttpOnly cookie")
     public ResponseEntity<ApiResponse<AuthResponse>> getProfile(@AuthenticationPrincipal User currentUser) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        return ResponseEntity.ok(ApiResponse.ok(toAuthResponse(principal)));
+    }
 
-        AuthResponse res = new AuthResponse(
+    private AuthResponse toAuthResponse(User user) {
+        return new AuthResponse(
                 null,
-                principal.getId(),
-                principal.getEmail(),
-                principal.getFullName(),
-                principal.getMssv(),
-                principal.getBatch(),
-                principal.getAcademicYear(),
-                principal.getFacultyName(),
-                principal.getRole(),
-                principal.getTrustLevel(),
-                VERIFIED_MAILBOX_DESCRIPTION
+                user.getId(),
+                user.getEmail(),
+                user.getFullName(),
+                user.getMssv(),
+                user.getBatch(),
+                user.getAcademicYear(),
+                user.getFacultyName(),
+                user.getRole(),
+                user.getTrustLevel(),
+                VERIFIED_MAILBOX_DESCRIPTION,
+                user.getMajorName(),
+                user.getAdvisorName(),
+                user.isProfileSelfDeclared()
         );
-        return ResponseEntity.ok(ApiResponse.ok(res));
     }
 }

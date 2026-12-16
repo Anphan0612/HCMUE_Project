@@ -11,5 +11,8 @@ public record AuthResponse(
         String facultyName,
         String role,
         Integer trustLevel,
-        String trustLevelDescription
+        String trustLevelDescription,
+        String majorName,
+        String advisorName,
+        boolean profileSelfDeclared
 ) {}
