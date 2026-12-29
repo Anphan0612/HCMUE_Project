@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const smoke = process.argv.includes('--smoke');
+const stagingSmoke = process.argv.includes('--staging-smoke');
 const imageTag = process.argv.find(arg => arg.startsWith('--image-tag='))?.split('=')[1] ?? 'e01-local';
 
 function run(args, env, capture = true) {
@@ -35,6 +36,9 @@ function environment(name) {
     SPRING_MAIL_PASSWORD: '',
     SPRING_MAIL_SMTP_AUTH: 'false',
     SPRING_MAIL_SMTP_STARTTLS: 'false',
+    APP_MAIL_ALLOWLIST_ENABLED: '',
+    APP_AUTH_COOKIE_SECURE: '',
+    STAGING_WEB_PORT: '',
   };
 }
 
@@ -57,12 +61,37 @@ for (const name of ['dev', 'staging']) {
 assert.notEqual(configs.dev.volumes.pgdata.name, configs.staging.volumes.pgdata.name);
 assert.notEqual(configs.dev.networks.database.name, configs.staging.networks.database.name);
 assert.notEqual(configs.dev.services.server.environment.JWT_SECRET, configs.staging.services.server.environment.JWT_SECRET);
+assert.equal(
+  configs.dev.services.server.environment.APP_MAIL_ALLOWLIST_ENABLED,
+  'false',
+  'Dev mail allowlist default must remain false for Mailpit'
+);
+assert.equal(
+  configs.staging.services.server.environment.APP_MAIL_ALLOWLIST_ENABLED,
+  'true',
+  'Staging mail allowlist default must fail closed to true'
+);
+assert.equal(
+  configs.staging.services.server.environment.APP_AUTH_COOKIE_SECURE,
+  'true',
+  'Staging auth cookie Secure default must fail closed to true'
+);
+assert.equal(
+  configs.staging.services.web.environment.PUBLIC_SCHEME,
+  'https',
+  'Staging web PUBLIC_SCHEME must be https'
+);
+assert.equal(
+  String(configs.staging.services.web.ports[0].published),
+  '3100',
+  'Staging web must default to loopback port 3100'
+);
 const missingSecret = spawnSync('docker', ['compose', '-f', 'docker-compose.yml', 'config', '--quiet'], {
   cwd: root, env: {...process.env, ...environment('dev'), DB_PASSWORD: ''}, encoding: 'utf8', timeout: 15_000,
 });
 assert.notEqual(missingSecret.status, 0, 'Missing secret must fail closed');
 assert.match(missingSecret.stderr, /DB_PASSWORD/);
-console.log('PASS: dev/staging project, volume, network, user, secrets, loopback ports and required-secret guard');
+console.log('PASS: dev/staging project, volume, network, user, secrets, fail-closed staging defaults, loopback ports and required-secret guard');
 
 if (smoke) {
   const env = {...environment('dev'),
@@ -99,5 +128,107 @@ if (smoke) {
   } finally {
     // Only the unique disposable smoke project is removed, never dev/staging/prod.
     run([...args, 'down', '--volumes'], env, false);
+  }
+}
+
+if (stagingSmoke) {
+  const env = {
+    ...environment('staging'),
+    COMPOSE_PROJECT_NAME: `hcmue-staging-smoke-${randomBytes(4).toString('hex')}`,
+    STAGING_WEB_PORT: '0',
+    SPRING_MAIL_HOST: 'smtp.invalid',
+    SPRING_MAIL_PORT: '587',
+    SPRING_MAIL_SMTP_AUTH: 'true',
+    SPRING_MAIL_SMTP_STARTTLS: 'true',
+    APP_MAIL_ALLOWLIST: '',
+  };
+  const args = ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.staging.yml'];
+  let primaryError;
+  try {
+    run([...args, 'up', '-d', '--no-build', '--wait', '--wait-timeout', '120', 'web'], env, false);
+    for (const service of ['web', 'server']) {
+      assert.notEqual(run([...args, 'exec', '-T', service, 'id', '-u'], env), '0', `${service} must not run as root`);
+    }
+    for (const [envName, expected] of [
+      ['SPRING_PROFILES_ACTIVE', 'staging'],
+      ['APP_MAIL_ALLOWLIST_ENABLED', 'true'],
+      ['APP_AUTH_COOKIE_SECURE', 'true'],
+    ]) {
+      assert.equal(
+        run([...args, 'exec', '-T', 'server', 'printenv', envName], env),
+        expected,
+        `staging ${envName} must equal ${expected}`
+      );
+    }
+    const published = run([...args, 'port', 'web', '8080'], env);
+    assert.match(published, /^127\.0\.0\.1:\d+$/);
+    const base = `http://${published}`;
+
+    const healthRes = await fetch(`${base}/healthz`, {signal: AbortSignal.timeout(10_000)});
+    assert.equal(healthRes.status, 200, '/healthz');
+
+    const csrfRes = await fetch(`${base}/api/auth/csrf`, {signal: AbortSignal.timeout(10_000)});
+    assert.equal(csrfRes.status, 200, '/api/auth/csrf');
+    const csrfCookie = csrfRes.headers.getSetCookie().find(entry => entry.startsWith('XSRF-TOKEN='));
+    assert.ok(csrfCookie, 'staging XSRF-TOKEN cookie must be set');
+    assert.match(csrfCookie, /;\s*Secure\b/i, 'staging XSRF-TOKEN cookie must be Secure');
+    assert.match(csrfCookie, /;\s*SameSite=Lax\b/i, 'staging XSRF-TOKEN cookie must be SameSite=Lax');
+    const csrfMatch = /^XSRF-TOKEN=([^;]+)/.exec(csrfCookie);
+    assert.ok(csrfMatch && csrfMatch[1].length > 0, 'staging XSRF-TOKEN value must be non-empty');
+    const csrfToken = csrfMatch[1];
+
+    for (const path of ['/api/auth/me', '/api/surveys', '/api/wallet/1']) {
+      const response = await fetch(base + path, {signal: AbortSignal.timeout(10_000)});
+      assert.equal(response.status, 401, path);
+      const body = await response.json();
+      assert.equal(body.success, false, path);
+      assert.equal(body.errorCode, 'UNAUTHORIZED', path);
+    }
+
+    for (const path of ['/actuator/health', '/swagger-ui.html', '/v3/api-docs', '/h2-console']) {
+      const response = await fetch(base + path, {signal: AbortSignal.timeout(10_000)});
+      assert.equal(response.status, 404, path);
+    }
+
+    const noCsrfRes = await fetch(`${base}/api/auth/send-otp`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email: 'smoke-test@example.invalid'}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(noCsrfRes.status, 403, 'POST /api/auth/send-otp without CSRF');
+    const noCsrfBody = await noCsrfRes.json();
+    assert.equal(noCsrfBody.errorCode, 'CSRF_TOKEN_INVALID');
+
+    const withCsrfRes = await fetch(`${base}/api/auth/send-otp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `XSRF-TOKEN=${csrfToken}`,
+        'X-XSRF-TOKEN': csrfToken,
+      },
+      body: JSON.stringify({email: 'smoke-test@example.invalid'}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(withCsrfRes.status, 400, 'POST /api/auth/send-otp with CSRF and non-HCMUE domain');
+    const withCsrfBody = await withCsrfRes.json();
+    assert.equal(withCsrfBody.success, false);
+    assert.equal(withCsrfBody.errorCode, 'DOMAIN_NOT_ALLOWED');
+
+    console.log('PASS: staging smoke (non-root, fail-closed env, Secure CSRF cookie, auth locks, private paths, CSRF & domain guard)');
+  } catch (err) {
+    primaryError = err;
+    throw err;
+  } finally {
+    // Only the unique disposable staging smoke project is removed, never real dev/staging/prod.
+    try {
+      run([...args, 'down', '--volumes'], env, false);
+    } catch (cleanupErr) {
+      if (primaryError) {
+        console.error(`WARN: cleanup failed after primary error: ${cleanupErr.message}`);
+      } else {
+        throw cleanupErr;
+      }
+    }
   }
 }

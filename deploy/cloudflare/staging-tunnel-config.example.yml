@@ -1,0 +1,19 @@
+# TEMPLATE ONLY — Copy outside the repository (for example, ~/.cloudflared/hcmue-staging.yml)
+# and replace placeholders with your real Cloudflare Tunnel ID, credentials file path, and hostname.
+# Never commit real tunnel IDs, credential JSON files, hostnames, or Access tokens.
+#
+# Required Cloudflare Zero Trust Access setup (before running the tunnel):
+# 1. Create a Self-Hosted Access application covering the staging hostname below.
+# 2. Configure an Allow policy limited strictly to consented tester email addresses.
+# 3. Verify unauthenticated HTTPS requests redirect (302/303) or fail closed (401/403).
+# 4. Keep docker-compose.staging.yml bound strictly to 127.0.0.1:3100.
+
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: REPLACE_WITH_PATH_TO_CREDENTIALS_JSON
+
+ingress:
+  - hostname: staging.example.invalid
+    service: http://127.0.0.1:3100
+    originRequest:
+      httpHostHeader: staging.example.invalid
+  - service: http_status:404
