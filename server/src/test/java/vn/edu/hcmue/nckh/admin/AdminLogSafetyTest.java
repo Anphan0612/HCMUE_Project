@@ -66,7 +66,7 @@ class AdminLogSafetyTest {
         }
 
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(99L))).thenReturn(0);
-        when(jdbcTemplate.update(anyString(), any(), any())).thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq(99L), anyString())).thenReturn(1);
         AdminMfaService mfaService = new AdminMfaService(jdbcTemplate, crypto, attemptService, auditLogService, 5, 15);
         AdminMfaSetupResponse setup = mfaService.beginSetup(admin, "203.0.113.5");
         String liveCode = crypto.computeTotpCode(setup.base32Secret(), 1_700_000_000L / 30L);
