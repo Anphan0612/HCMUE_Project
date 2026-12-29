@@ -97,3 +97,4 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/check-environments.mjs --smoke --image-tag=${{ github.sha }}
+      - run: node scripts/check-environments.mjs --staging-smoke --image-tag=${{ github.sha }}

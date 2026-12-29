@@ -58,30 +58,61 @@ docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.y
 
 Không đổi lệnh reset sang file staging/prod. Không dùng `docker system prune --volumes`. Đổi `POSTGRES_*` không đổi user/password của volume đã được khởi tạo: cần migration credential có kiểm soát hoặc reset **dev** nếu dữ liệu có thể bỏ.
 
-## 4. Staging và thiết kế production — chưa deploy
+## 4. Staging (M0 — Cloudflare Tunnel + Zero Trust Access) và thiết kế production
 
-`deploy/staging.env.example` là template, không chứa secret. Khi đủ gate: copy sang `.env.staging`, điền secret độc lập, host SMTP test/allowlist phù hợp, origin HTTPS và image tag bằng commit được review. Dùng base + `docker-compose.staging.yml`, không kèm override dev. Không dùng default `dev-local`/`latest` làm release artifact.
+`deploy/staging.env.example` là template, không chứa secret. Copy sang `.env.staging` (ignored), điền secret độc lập (`DB_PASSWORD`, `JWT_SECRET`), host SMTP thật + `APP_MAIL_ALLOWLIST` (chỉ địa chỉ `@student.hcmue.edu.vn` có chủ hộp thư đồng ý), `CORS_ALLOWED_ORIGINS=https://<staging-host>` và `IMAGE_TAG` bằng **commit SHA đã được review**. Dùng base + `docker-compose.staging.yml`, **không** kèm override dev và không dùng tag `dev-local`/`latest`.
 
-Trước khi staging được chấp nhận:
+`docker-compose.staging.yml` đặt mặc định fail-closed tường minh (`APP_MAIL_ALLOWLIST_ENABLED=true`, `APP_AUTH_COOKIE_SECURE=true`, `PUBLIC_SCHEME=https`, cổng `127.0.0.1:3100`), ngăn base `docker-compose.yml` vô tình tắt allowlist khi `.env.staging` bỏ sót biến.
 
-- Sửa blocker auth/OTP/ownership/ledger; test negative và không đưa dữ liệu thật vào prototype.
-- Cấu hình ingress HTTPS được quản lý, hạn chế IP hoặc identity access; giữ 3100 loopback và DB không public. Nginx trong image không tự cấp TLS hay access control.
-- Ingress phải overwrite host/forwarded headers, không nhận trust từ client. Web đặt scheme cố định `https` cho staging, `http` cho dev; Spring nhận forwarded scheme từ proxy. Chỉ ingress được truy cập web; không dùng header client làm cơ chế xác thực/định danh IP.
-- Chọn SMTP và thử hộp thư thật khi chủ hộp thư đồng ý; không ghi OTP vào log; giới hạn gửi và fail closed phải đạt test trước đó.
-- CI FE/BE phải xanh, có commit + image digest và phê duyệt. Workflow hiện chỉ build/load/test image, **không push registry hoặc deploy**, không tuyên bố CD đã hoạt động.
-- Diễn tập backup ngoài host, restore, migration và rollback/forward-fix; promote đúng digest, không rebuild artifact đã nghiệm thu.
+### Quy trình dựng M0 staging trên host hiện tại
 
-Prod cần host/project/DB/user/secret tách riêng; tách quyền migration và app theo least privilege (bootstrap `POSTGRES_USER` của stack local chưa đáp ứng điều này), secret manager, TLS, admin MFA, giám sát, hạn mức, backup/restore, owner và Go/No-Go. Profile `prod` đã loại fallback DB credential/tắt Swagger nhưng **không đủ để launch**. Không có hướng dẫn reset prod. Gate B tiền thật vẫn đóng.
+1. Build image gắn đúng commit SHA:
+
+   ```sh
+   docker build -t hcmue-server:<commit-sha> ./server
+   docker build -t hcmue-web:<commit-sha> .
+   ```
+
+2. Khởi chạy stack cô lập `hcmue-staging`:
+
+   ```sh
+   docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml up -d --no-build --wait
+   ```
+
+3. Cấu hình **Cloudflare Tunnel + Zero Trust Access** (xem mẫu `deploy/cloudflare/staging-tunnel-config.example.yml`, copy ra ngoài repo như `~/.cloudflared/hcmue-staging.yml`):
+   - Tạo Self-Hosted Access application cho hostname staging, chỉ cho phép email người thử đồng ý.
+   - Ingress trỏ duy nhất tới `http://127.0.0.1:3100`. Không mở cổng 3100 hay PostgreSQL ra ngoài.
+   - Xác nhận request HTTPS chưa xác thực bị chặn (`302`/`303`/`401`/`403`).
+
+4. Chạy kiểm chứng tự động (chỉ đọc, không lộ secret):
+
+   ```sh
+   node scripts/verify-staging.mjs --url=https://<staging-host> --check-docker-isolation
+   ```
+
+   *(Tùy chọn: đặt biến môi trường `CF_ACCESS_CLIENT_ID` và `CF_ACCESS_CLIENT_SECRET` để kiểm thử thêm suite ứng dụng xuyên qua HTTPS Access; không truyền secret qua CLI args.)*
+
+5. Checklist nghiệm thu OTP thật (`S1-05`) trên staging HTTPS:
+   - Đăng nhập bằng **đúng 1 địa chỉ `@student.hcmue.edu.vn` có chủ hộp thư đồng ý** nằm trong `APP_MAIL_ALLOWLIST`.
+   - Nhận email OTP thật qua SMTP, xác minh thành công, kiểm tra cookie `HCMUE_SESSION` có `HttpOnly; Secure; SameSite=Lax`, và `GET /api/auth/me` trả `200`.
+   - Kiểm tra 1 địa chỉ `@student.hcmue.edu.vn` giả định/không nằm trong allowlist (hoặc cấu hình allowlist loại trừ) trả `403 RECIPIENT_NOT_ALLOWLISTED`, và domain ngoài (`@example.invalid`) trả `400`.
+   - Kiểm tra log container `server` **không chứa plaintext OTP**; lưu biên bản đã làm sạch (che email/OTP/secret) trước khi đóng `S1-04` và `S1-05`.
+
+### Lưu ý giới hạn M0 so với production (`S6-07`)
+
+- Chạy `hcmue-staging` + `cloudflared` trên cùng host máy cá nhân là chấp nhận được cho **M0 staging riêng tư** (có cách ly Compose project/network/volume/DB/secret khỏi `hcmue-dev`).
+- CI hiện build/load/test image (gồm cả `--smoke` và `--staging-smoke`), **không push registry hoặc deploy tự động**.
+- Prod (`S6-07`) vẫn bắt buộc host/project/DB/user/secret tách riêng, tách quyền migration và app theo least privilege, secret manager, TLS, admin MFA, giám sát, hạn mức, backup ngoài host/restore drill, owner và Go/No-Go. Không có hướng dẫn reset prod. Gate B tiền thật vẫn đóng.
 
 ## 5. Kiểm thử tái lập
 
-Kiểm tra cấu hình, không khởi động service, không cần secret thật:
+Kiểm tra cấu hình tĩnh, không khởi động service, không cần secret thật:
 
 ```sh
 node scripts/check-environments.mjs
 ```
 
-Script tạo credential test trong memory, kiểm project/network/volume/user/secret khác nhau, DB không publish, cổng loopback và cấu hình thiếu secret phải fail. Không in resolved Compose config chứa secret.
+Script tạo credential test trong memory, kiểm project/network/volume/user/secret khác nhau, fail-closed staging defaults (`APP_MAIL_ALLOWLIST_ENABLED=true`, `APP_AUTH_COOKIE_SECURE=true`, `PUBLIC_SCHEME=https`, cổng `3100`), DB không publish, cổng loopback và cấu hình thiếu secret phải fail. Không in resolved Compose config chứa secret.
 
 Unit + integration PostgreSQL (Java 21 chạy trong container):
 
@@ -92,15 +123,16 @@ docker compose -p hcmue-e01-ci -f docker-compose.test.yml down
 
 DB tmpfs mất khi container dừng; chỉ cache Maven giữ lại. Kết quả ở `server/target/surefire-reports` và `server/target/failsafe-reports` (ignored). Nếu host có Java 21/Maven và DB test riêng, dùng `mvn --batch-mode --no-transfer-progress verify -Ppostgres-it` trong `server`, cung cấp `DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD/JWT_SECRET` qua environment. Không chạy IT vào DB dev/staging/prod.
 
-Build và smoke stack cô lập, không sửa `.env` của người dùng:
+Build và smoke stack cô lập (`dev` và `staging`), không sửa `.env` của người dùng:
 
 ```sh
 docker build -t hcmue-server:e01-local ./server
 docker build -t hcmue-web:e01-local .
 node scripts/check-environments.mjs --smoke --image-tag=e01-local
+node scripts/check-environments.mjs --staging-smoke --image-tag=e01-local
 ```
 
-Smoke tạo project riêng với secret ngẫu nhiên/cổng ngẫu nhiên, kiểm PostgreSQL migration/readiness, nginx `/api`, management paths không lộ; tự xóa đúng volume smoke sau khi chạy. Không gửi email hoặc thử thanh toán. Khi tiến trình bị kill cứng, xem project `hcmue-smoke-*` còn sót và chỉ dọn đúng project test đó.
+Smoke tạo project riêng với secret ngẫu nhiên/cổng ngẫu nhiên (`hcmue-smoke-*` cho dev, `hcmue-staging-smoke-*` cho staging), kiểm PostgreSQL migration/readiness, nginx `/api`, cookie `XSRF-TOKEN` (`Secure; SameSite=Lax` trên staging), CSRF (`403 CSRF_TOKEN_INVALID`), chặn domain ngoài (`400` với `smoke-test@example.invalid`), fail-closed env (`SPRING_PROFILES_ACTIVE=staging`, `APP_MAIL_ALLOWLIST_ENABLED=true`, `APP_AUTH_COOKIE_SECURE=true`), management paths không lộ (`404`); tự xóa đúng volume smoke sau khi chạy. Không gửi email thật hoặc thử thanh toán. Khi tiến trình bị kill cứng, xem project `hcmue-smoke-*` / `hcmue-staging-smoke-*` còn sót và chỉ dọn đúng project test đó.
 
 ## 6. Evidence local ngày 2026-11-08
 

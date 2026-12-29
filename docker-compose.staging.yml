@@ -1,8 +1,12 @@
-# Bind only to loopback. An authenticated HTTPS reverse proxy is required;
-# do not expose this port directly or deploy before the security gates pass.
+# Bind only to loopback. An authenticated HTTPS reverse proxy (e.g. Cloudflare Tunnel + Zero Trust Access)
+# is required; do not expose this port directly or deploy before the security gates pass.
 services:
+  server:
+    environment:
+      APP_AUTH_COOKIE_SECURE: ${APP_AUTH_COOKIE_SECURE:-true}
+      APP_MAIL_ALLOWLIST_ENABLED: ${APP_MAIL_ALLOWLIST_ENABLED:-true}
   web:
     environment:
       PUBLIC_SCHEME: https
     ports:
-      - "127.0.0.1:3100:8080"
+      - "127.0.0.1:${STAGING_WEB_PORT:-3100}:8080"
