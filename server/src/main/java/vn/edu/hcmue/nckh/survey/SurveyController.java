@@ -2,13 +2,18 @@ package vn.edu.hcmue.nckh.survey;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
+import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
+import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
 import vn.edu.hcmue.nckh.user.User;
 
 import java.util.List;
@@ -33,12 +38,24 @@ public class SurveyController {
 
     @GetMapping("/{id}")
     @Operation(summary = "Xem chi tiết một khảo sát")
-    public ResponseEntity<ApiResponse<Survey>> getSurveyById(
+    public ResponseEntity<ApiResponse<SurveyResponse>> getSurveyById(
             @PathVariable Long id,
-            @AuthenticationPrincipal User currentUser
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
     ) {
-        PrincipalAssertions.requireAuthenticated(currentUser);
-        return ResponseEntity.ok(ApiResponse.ok(surveyService.getById(id)));
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.getById(id);
+        boolean isVerifiedAdmin = "ADMIN".equalsIgnoreCase(principal.getRole())
+                && Boolean.TRUE.equals(httpRequest.getAttribute(SessionAuthFilter.ATTR_MFA_VERIFIED));
+        boolean isCreator = survey.getCreatorId() != null && survey.getCreatorId().equals(principal.getId());
+        if (!"ACTIVE".equalsIgnoreCase(survey.getStatus()) && !isCreator && !isVerifiedAdmin) {
+            throw new BusinessException(
+                    "Bạn không có quyền xem khảo sát này.",
+                    HttpStatus.FORBIDDEN,
+                    "ACCESS_DENIED"
+            );
+        }
+        return ResponseEntity.ok(ApiResponse.ok(SurveyResponse.from(survey, isCreator || isVerifiedAdmin)));
     }
 
     @PostMapping

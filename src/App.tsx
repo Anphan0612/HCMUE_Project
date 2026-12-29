@@ -20,6 +20,8 @@ import { QuickSearchModal } from './components/QuickSearchModal';
 import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
 import { StudentOtpLoginModal } from './components/StudentOtpLoginModal';
 import { StudentProfileModal } from './components/StudentProfileModal';
+import { AdminAuthModal } from './components/AdminAuthModal';
+import { AdminManagementPanel } from './components/AdminManagementPanel';
 import { AuthSessionUser, fetchCurrentSession } from './services/auth/authApi';
 
 import { HomePage } from './pages/HomePage';
@@ -46,6 +48,8 @@ export default function App() {
   const [isAuthTestModalOpen, setIsAuthTestModalOpen] = useState(false);
   const [isOtpLoginModalOpen, setIsOtpLoginModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isAdminAuthModalOpen, setIsAdminAuthModalOpen] = useState(false);
+  const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
 
   // Restore server-backed HttpOnly cookie session across page reloads (ADR-001 §5)
@@ -53,7 +57,11 @@ export default function App() {
     let active = true;
     fetchCurrentSession()
       .then((user) => {
-        if (active) setSessionUser(user);
+        if (!active) return;
+        setSessionUser(user);
+        if (user.role === 'ADMIN' && !user.mfaVerified) {
+          setIsAdminAuthModalOpen(true);
+        }
       })
       .catch(() => {
         if (active) setSessionUser(null);
@@ -127,6 +135,13 @@ export default function App() {
         sessionUser={sessionUser}
         onOpenOtpLogin={() => setIsOtpLoginModalOpen(true)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
+        onOpenAdminPanel={() => {
+          if (sessionUser?.role === 'ADMIN' && sessionUser.mfaVerified) {
+            setIsAdminPanelOpen(true);
+          } else {
+            setIsAdminAuthModalOpen(true);
+          }
+        }}
       />
 
       {/* Main Content Area */}
@@ -218,6 +233,30 @@ export default function App() {
         onSessionExpired={() => {
           setSessionUser(null);
           setIsProfileModalOpen(false);
+        }}
+      />
+
+      {/* Admin Login & MFA/TOTP Modal (S2-04) */}
+      <AdminAuthModal
+        isOpen={isAdminAuthModalOpen}
+        onClose={() => setIsAdminAuthModalOpen(false)}
+        sessionUser={sessionUser}
+        onSessionUpdated={(user) => setSessionUser(user)}
+        onAdminReady={(user) => {
+          setSessionUser(user);
+          setIsAdminAuthModalOpen(false);
+          setIsAdminPanelOpen(true);
+        }}
+      />
+
+      {/* Admin Account Governance & Audit Log Panel (S2-04) */}
+      <AdminManagementPanel
+        isOpen={isAdminPanelOpen}
+        onClose={() => setIsAdminPanelOpen(false)}
+        sessionUser={sessionUser}
+        onMfaOrSessionLost={() => {
+          setIsAdminPanelOpen(false);
+          setIsAdminAuthModalOpen(true);
         }}
       />
 

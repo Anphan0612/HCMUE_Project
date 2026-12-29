@@ -1,0 +1,165 @@
+import {
+  AuthSessionUser,
+  parseJsonEnvelope,
+  requestWithCsrf,
+} from '../auth/authApi';
+
+export interface AdminMfaSetupData {
+  base32Secret: string;
+  otpAuthUri: string;
+  issuer: string;
+  accountEmail: string;
+}
+
+export interface AdminMfaConfirmData {
+  user: AuthSessionUser;
+  recoveryCodes: string[];
+}
+
+export interface AdminMfaRecoverData {
+  user: AuthSessionUser;
+  remainingRecoveryCodes: number;
+}
+
+export interface AdminUserSummary {
+  id: number;
+  email: string;
+  fullName: string;
+  role: string;
+  accountStatus: string;
+  mssv: string | null;
+  facultyName: string | null;
+  majorName: string | null;
+  academicYear: number | null;
+  lockedAt: string | null;
+  lockReason: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  action: string;
+  actorUserId: number | null;
+  actorEmail: string | null;
+  targetUserId: number | null;
+  targetEmail: string | null;
+  reason: string | null;
+  clientIp: string | null;
+  metadataJson: string | null;
+  createdAt: string | null;
+}
+
+export interface PagedResult<T> {
+  items: T[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export async function adminPasswordLogin(email: string, password: string): Promise<{
+  data: AuthSessionUser;
+  message: string;
+}> {
+  const envelope = await requestWithCsrf<AuthSessionUser>('POST', '/api/admin/auth/login', {
+    email,
+    password,
+  });
+  return { data: envelope.data as AuthSessionUser, message: envelope.message };
+}
+
+export async function beginAdminMfaSetup(): Promise<AdminMfaSetupData> {
+  const envelope = await requestWithCsrf<AdminMfaSetupData>('POST', '/api/admin/mfa/setup');
+  return envelope.data as AdminMfaSetupData;
+}
+
+export async function confirmAdminMfa(code: string): Promise<AdminMfaConfirmData> {
+  const envelope = await requestWithCsrf<AdminMfaConfirmData>('POST', '/api/admin/mfa/confirm', {
+    code,
+  });
+  return envelope.data as AdminMfaConfirmData;
+}
+
+export async function verifyAdminMfa(code: string): Promise<AuthSessionUser> {
+  const envelope = await requestWithCsrf<AuthSessionUser>('POST', '/api/admin/mfa/verify', {
+    code,
+  });
+  return envelope.data as AuthSessionUser;
+}
+
+export async function recoverAdminMfa(code: string): Promise<AdminMfaRecoverData> {
+  const envelope = await requestWithCsrf<AdminMfaRecoverData>('POST', '/api/admin/mfa/recover', {
+    code,
+  });
+  return envelope.data as AdminMfaRecoverData;
+}
+
+export async function regenerateAdminRecoveryCodes(totpCode: string): Promise<string[]> {
+  const envelope = await requestWithCsrf<{ recoveryCodes: string[] }>(
+    'POST',
+    '/api/admin/mfa/recovery-codes/regenerate',
+    { code: totpCode }
+  );
+  return envelope.data?.recoveryCodes ?? [];
+}
+
+export async function fetchAdminUsers(params: {
+  page?: number;
+  size?: number;
+  search?: string;
+  role?: string;
+  status?: string;
+} = {}): Promise<PagedResult<AdminUserSummary>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+  if (params.search?.trim()) query.set('search', params.search.trim());
+  if (params.role?.trim()) query.set('role', params.role.trim());
+  if (params.status?.trim()) query.set('status', params.status.trim());
+
+  const response = await fetch(`/api/admin/users?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<AdminUserSummary>>(response);
+  return envelope.data as PagedResult<AdminUserSummary>;
+}
+
+export async function lockUserAccount(userId: number, reason: string): Promise<AdminUserSummary> {
+  const envelope = await requestWithCsrf<AdminUserSummary>(
+    'POST',
+    `/api/admin/users/${userId}/lock`,
+    { reason }
+  );
+  return envelope.data as AdminUserSummary;
+}
+
+export async function unlockUserAccount(userId: number, reason: string): Promise<AdminUserSummary> {
+  const envelope = await requestWithCsrf<AdminUserSummary>(
+    'POST',
+    `/api/admin/users/${userId}/unlock`,
+    { reason }
+  );
+  return envelope.data as AdminUserSummary;
+}
+
+export async function fetchAdminAuditLogs(params: {
+  page?: number;
+  size?: number;
+  targetUserId?: number;
+  action?: string;
+} = {}): Promise<PagedResult<AuditLogEntry>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+  if (params.targetUserId !== undefined) query.set('targetUserId', String(params.targetUserId));
+  if (params.action?.trim()) query.set('action', params.action.trim());
+
+  const response = await fetch(`/api/admin/audit-logs?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<AuditLogEntry>>(response);
+  return envelope.data as PagedResult<AuditLogEntry>;
+}

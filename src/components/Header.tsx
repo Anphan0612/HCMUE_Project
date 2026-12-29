@@ -29,6 +29,7 @@ interface HeaderProps {
   sessionUser?: AuthSessionUser | null;
   onOpenOtpLogin?: () => void;
   onOpenProfileModal?: () => void;
+  onOpenAdminPanel?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -40,6 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
   sessionUser,
   onOpenOtpLogin,
   onOpenProfileModal,
+  onOpenAdminPanel,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -161,6 +163,20 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors flex items-center gap-1.5 shrink-0"
+                title="Cổng quản trị và xác thực MFA/TOTP"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {sessionUser?.role === 'ADMIN' ? 'Quản trị' : 'Admin'}
+                </span>
+              </button>
+            )}
+
             {onOpenAuthTestHarness && (
               <button
                 onClick={onOpenAuthTestHarness}
@@ -278,6 +294,22 @@ export const Header: React.FC<HeaderProps> = ({
                     <span>Hồ sơ tự khai &amp; Nhóm NCKH</span>
                   </button>
                 )}
+              </div>
+            )}
+
+            {onOpenAdminPanel && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAdminPanel();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 transition-colors shadow-xs"
+                >
+                  <ShieldCheck className="w-4 h-4 text-slate-700" aria-hidden="true" />
+                  <span>Cổng quản trị &amp; MFA/TOTP</span>
+                </button>
               </div>
             )}
 

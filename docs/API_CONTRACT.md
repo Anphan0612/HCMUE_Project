@@ -85,3 +85,22 @@ Hai handler `submit` và `withdraw` vẫn còn đảo thứ tự `(data, message
 | Tiền | Chỉ số dư/nạp/rút mô phỏng, tiền thật bị chặn theo baseline. Cần ledger/settlement, chống ghi đôi, idempotency và kiểm thử PostgreSQL; chưa có chứng cứ hoàn chỉnh. |
 
 Mọi thay đổi method/path, DTO, status hoặc protocol sau khi chốt phải có code/test và kế hoạch tương thích riêng. ADR này không phê duyệt hoãn P1; việc hoãn vẫn cần chủ dự án chấp thuận. Phạm vi hạ tầng và bằng chứng kiểm thử được ghi riêng trong [runbook](ENVIRONMENTS.md).
+
+## 4. Hợp đồng RBAC, Admin MFA/TOTP & Audit (S2-04)
+
+| Method & Path | Quyền yêu cầu | Mô tả |
+|---|---|---|
+| `POST /api/admin/auth/login` | Public (CSRF bắt buộc) | Đăng nhập admin bằng email/mật khẩu (provision từ env server `APP_ADMIN_BOOTSTRAP_*`); phát phiên `ROLE_ADMIN_MFA_PENDING` (`mfa_verified_at = NULL`). Chặn brute-force `5/15m` (`429 ADMIN_LOGIN_RATE_LIMITED`). |
+| `POST /api/admin/mfa/setup` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Khởi tạo secret TOTP Base32 160-bit (lưu AES-256-GCM). Chặn `409 MFA_ALREADY_ENROLLED` nếu đã bật. |
+| `POST /api/admin/mfa/confirm` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác nhận mã TOTP lần đầu, phát **8 mã khôi phục một lần** (lưu HMAC-SHA256), xoay phiên sang `ROLE_ADMIN` (`ROTATED_ON_MFA`). |
+| `POST /api/admin/mfa/verify` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác minh mã TOTP RFC 6238 (±1 bước 30s), chống replay trong cùng bước (`401 MFA_CODE_REPLAYED`), xoay phiên sang `ROLE_ADMIN`. |
+| `POST /api/admin/mfa/recover` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Tiêu thụ nguyên tử 1 mã khôi phục dùng một lần (`401 INVALID_RECOVERY_CODE`), ghi `ADMIN_MFA_RECOVERY_USED`, xoay phiên sang `ROLE_ADMIN`. |
+| `POST /api/admin/mfa/recovery-codes/regenerate` | `ROLE_ADMIN` (đã qua MFA) | Xác minh TOTP mới, vô hiệu toàn bộ mã khôi phục cũ và phát 8 mã mới. |
+| `GET /api/admin/users` | `ROLE_ADMIN` (đã qua MFA) | Danh sách người dùng phân trang (`size <= 100`), trả `AdminUserSummaryResponse`. |
+| `POST /api/admin/users/{userId}/lock` | `ROLE_ADMIN` (đã qua MFA) | Khóa tài khoản (`reason` 3..500 ký tự), thu hồi toàn bộ `auth_sessions` tức thì, ghi `ACCOUNT_LOCKED`. Chặn tự khóa (`400 CANNOT_LOCK_SELF`) và khóa admin khác (`403 CANNOT_LOCK_ADMIN`). |
+| `POST /api/admin/users/{userId}/unlock` | `ROLE_ADMIN` (đã qua MFA) | Mở khóa tài khoản (`reason` 3..500 ký tự) và ghi `ACCOUNT_UNLOCKED`. |
+| `GET /api/admin/audit-logs` | `ROLE_ADMIN` (đã qua MFA) | Xem nhật ký kiểm toán bảo mật bất biến (phân trang `size <= 100`, lọc `targetUserId`/`action`). |
+
+- Tài khoản `ADMIN` bị chặn ở `/api/auth/verify-otp` (`403 ADMIN_LOGIN_REQUIRED`) để không thể bỏ qua MFA.
+- Phiên `ROLE_ADMIN_MFA_PENDING` gọi các API `/api/admin/**` khác nhận `403 MFA_REQUIRED`; sinh viên nhận `403 ACCESS_DENIED`.
+- `GET /api/surveys/{id}` chỉ cho phép xem khảo sát không `ACTIVE` bởi chính `creator` hoặc `ADMIN` đã qua MFA (`403 ACCESS_DENIED`).

@@ -10,16 +10,19 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.hcmue.nckh.admin.AdminMfaService;
 import vn.edu.hcmue.nckh.auth.dto.AuthResponse;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpRequest;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpResponse;
 import vn.edu.hcmue.nckh.auth.dto.VerifyOtpRequest;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserService;
 
 import java.util.Map;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -34,19 +37,22 @@ public class AuthController {
     private final SessionService sessionService;
     private final AuthCookieHelper authCookieHelper;
     private final ClientIpResolver clientIpResolver;
+    private final AdminMfaService adminMfaService;
 
     public AuthController(
             OtpService otpService,
             UserService userService,
             SessionService sessionService,
             AuthCookieHelper authCookieHelper,
-            ClientIpResolver clientIpResolver
+            ClientIpResolver clientIpResolver,
+            AdminMfaService adminMfaService
     ) {
         this.otpService = otpService;
         this.userService = userService;
         this.sessionService = sessionService;
         this.authCookieHelper = authCookieHelper;
         this.clientIpResolver = clientIpResolver;
+        this.adminMfaService = adminMfaService;
     }
 
     @GetMapping("/csrf")
@@ -94,7 +100,17 @@ public class AuthController {
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
         String normalizedEmail = otpService.verifyOtp(request.email(), request.otpCode(), clientIp);
-        User user = userService.getOrCreateStudentUser(normalizedEmail, request.fullName());
+
+        Optional<User> existingOpt = userService.findByEmail(normalizedEmail);
+        if (existingOpt.isPresent() && "ADMIN".equalsIgnoreCase(existingOpt.get().getRole())) {
+            throw new BusinessException(
+                    "Tài khoản quản trị viên phải đăng nhập qua cổng quản trị và xác thực MFA/TOTP.",
+                    HttpStatus.FORBIDDEN,
+                    "ADMIN_LOGIN_REQUIRED"
+            );
+        }
+
+        User user = existingOpt.orElseGet(() -> userService.getOrCreateStudentUser(normalizedEmail, request.fullName()));
 
         if (!user.isAccountActive()) {
             authCookieHelper.clearSessionCookie(httpResponse);
@@ -116,7 +132,7 @@ public class AuthController {
         );
         authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 
-        AuthResponse authResponse = toAuthResponse(user);
+        AuthResponse authResponse = toAuthResponse(user, false, false);
 
         return ResponseEntity.ok(ApiResponse.ok(authResponse, "Xác thực OTP thành công."));
     }
@@ -138,12 +154,18 @@ public class AuthController {
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin phiên đăng nhập hiện tại từ HttpOnly cookie")
-    public ResponseEntity<ApiResponse<AuthResponse>> getProfile(@AuthenticationPrincipal User currentUser) {
+    public ResponseEntity<ApiResponse<AuthResponse>> getProfile(
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
-        return ResponseEntity.ok(ApiResponse.ok(toAuthResponse(principal)));
+        boolean isAdmin = "ADMIN".equalsIgnoreCase(principal.getRole());
+        boolean mfaVerified = isAdmin && Boolean.TRUE.equals(httpRequest.getAttribute(SessionAuthFilter.ATTR_MFA_VERIFIED));
+        boolean mfaEnrolled = isAdmin && adminMfaService.isEnrolled(principal.getId());
+        return ResponseEntity.ok(ApiResponse.ok(toAuthResponse(principal, mfaVerified, mfaEnrolled)));
     }
 
-    private AuthResponse toAuthResponse(User user) {
+    public static AuthResponse toAuthResponse(User user, boolean mfaVerified, boolean mfaEnrolled) {
         return new AuthResponse(
                 null,
                 user.getId(),
@@ -158,7 +180,9 @@ public class AuthController {
                 VERIFIED_MAILBOX_DESCRIPTION,
                 user.getMajorName(),
                 user.getAdvisorName(),
-                user.isProfileSelfDeclared()
+                user.isProfileSelfDeclared(),
+                mfaVerified,
+                mfaEnrolled
         );
     }
 }

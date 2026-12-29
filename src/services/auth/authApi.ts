@@ -33,6 +33,8 @@ export interface AuthSessionUser {
   role: string;
   trustLevel: number;
   trustLevelDescription: string;
+  mfaVerified?: boolean;
+  mfaEnrolled?: boolean;
 }
 
 export interface VerifyOtpResult extends AuthSessionUser {

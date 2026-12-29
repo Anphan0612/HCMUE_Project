@@ -29,6 +29,7 @@ public class SessionService {
     public static final String REVOKE_REASON_LOGOUT = "LOGOUT";
     public static final String REVOKE_REASON_ACCOUNT_LOCKED = "ACCOUNT_LOCKED";
     public static final String REVOKE_REASON_ROTATED_ON_LOGIN = "ROTATED_ON_LOGIN";
+    public static final String REVOKE_REASON_ROTATED_ON_MFA = "ROTATED_ON_MFA";
 
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final int TOKEN_BYTES = 32;
@@ -45,18 +46,23 @@ public class SessionService {
     public record SessionValidationResult(
             ValidationStatus status,
             User user,
-            boolean cookieRefreshed
+            boolean cookieRefreshed,
+            boolean mfaVerified
     ) {
         public static SessionValidationResult valid(User user, boolean cookieRefreshed) {
-            return new SessionValidationResult(ValidationStatus.VALID, user, cookieRefreshed);
+            return new SessionValidationResult(ValidationStatus.VALID, user, cookieRefreshed, false);
+        }
+
+        public static SessionValidationResult valid(User user, boolean cookieRefreshed, boolean mfaVerified) {
+            return new SessionValidationResult(ValidationStatus.VALID, user, cookieRefreshed, mfaVerified);
         }
 
         public static SessionValidationResult invalid() {
-            return new SessionValidationResult(ValidationStatus.INVALID, null, false);
+            return new SessionValidationResult(ValidationStatus.INVALID, null, false, false);
         }
 
         public static SessionValidationResult accountLocked() {
-            return new SessionValidationResult(ValidationStatus.ACCOUNT_LOCKED, null, false);
+            return new SessionValidationResult(ValidationStatus.ACCOUNT_LOCKED, null, false, false);
         }
     }
 
@@ -66,7 +72,8 @@ public class SessionService {
             boolean revoked,
             String revokeReason,
             boolean notExpired,
-            boolean needsTouch
+            boolean needsTouch,
+            boolean mfaVerified
     ) {}
 
     private final JdbcTemplate jdbcTemplate;
@@ -107,6 +114,11 @@ public class SessionService {
 
     @Transactional
     public IssuedSession createSession(User user, String clientIp, String userAgent) {
+        return createSession(user, clientIp, userAgent, false);
+    }
+
+    @Transactional
+    public IssuedSession createSession(User user, String clientIp, String userAgent, boolean mfaVerified) {
         byte[] randomBytes = new byte[TOKEN_BYTES];
         secureRandom.nextBytes(randomBytes);
         String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
@@ -114,21 +126,40 @@ public class SessionService {
         String safeIp = (clientIp == null || clientIp.isBlank()) ? ClientIpResolver.UNKNOWN_IP : clientIp;
         String safeUserAgent = truncate(userAgent, MAX_USER_AGENT_LENGTH);
 
-        Long sessionId = jdbcTemplate.queryForObject(
-                """
+        String sql = mfaVerified
+                ? """
                 INSERT INTO auth_sessions (
                     user_id, token_hash, client_ip, user_agent,
-                    created_at, last_accessed_at, expires_at, max_expires_at
+                    created_at, last_accessed_at, expires_at, max_expires_at, mfa_verified_at
                 )
                 VALUES (
                     ?, ?, ?, ?,
                     clock_timestamp(),
                     clock_timestamp(),
                     clock_timestamp() + (? * interval '1 minute'),
-                    clock_timestamp() + (? * interval '1 hour')
+                    clock_timestamp() + (? * interval '1 hour'),
+                    clock_timestamp()
                 )
                 RETURNING id
-                """,
+                """
+                : """
+                INSERT INTO auth_sessions (
+                    user_id, token_hash, client_ip, user_agent,
+                    created_at, last_accessed_at, expires_at, max_expires_at, mfa_verified_at
+                )
+                VALUES (
+                    ?, ?, ?, ?,
+                    clock_timestamp(),
+                    clock_timestamp(),
+                    clock_timestamp() + (? * interval '1 minute'),
+                    clock_timestamp() + (? * interval '1 hour'),
+                    NULL
+                )
+                RETURNING id
+                """;
+
+        Long sessionId = jdbcTemplate.queryForObject(
+                sql,
                 Long.class,
                 user.getId(),
                 tokenHash,
@@ -155,7 +186,8 @@ public class SessionService {
                        revoked_at,
                        revoke_reason,
                        (expires_at > clock_timestamp() AND max_expires_at > clock_timestamp()) AS not_expired,
-                       (last_accessed_at < clock_timestamp() - interval '60 seconds') AS needs_touch
+                       (last_accessed_at < clock_timestamp() - interval '60 seconds') AS needs_touch,
+                       (mfa_verified_at IS NOT NULL) AS mfa_verified
                 FROM auth_sessions
                 WHERE token_hash = ?
                 """,
@@ -167,7 +199,8 @@ public class SessionService {
                             revokedAt != null,
                             rs.getString("revoke_reason"),
                             rs.getBoolean("not_expired"),
-                            rs.getBoolean("needs_touch")
+                            rs.getBoolean("needs_touch"),
+                            rs.getBoolean("mfa_verified")
                     );
                 },
                 tokenHash
@@ -218,7 +251,7 @@ public class SessionService {
             refreshed = updated > 0;
         }
 
-        return SessionValidationResult.valid(user, refreshed);
+        return SessionValidationResult.valid(user, refreshed, row.mfaVerified());
     }
 
     @Transactional

@@ -35,4 +35,16 @@ public final class PrincipalAssertions {
             );
         }
     }
+
+    public static User requireAdmin(User currentUser) {
+        User principal = requireAuthenticated(currentUser);
+        if (!"ADMIN".equalsIgnoreCase(principal.getRole())) {
+            throw new BusinessException(
+                    "Chức năng này chỉ dành cho quản trị viên.",
+                    HttpStatus.FORBIDDEN,
+                    "ACCESS_DENIED"
+            );
+        }
+        return principal;
+    }
 }
