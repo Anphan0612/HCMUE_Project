@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   ClipboardCheck,
   PlusCircle,
@@ -36,26 +36,29 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeSurveyToFill, setActiveSurveyToFill] = useState<ResearchSurvey | null>(null);
+  const [displayedSurvey, setDisplayedSurvey] = useState<ResearchSurvey | null>(null);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [submissionSuccess, setSubmissionSuccess] = useState(false);
   const [certificateCode, setCertificateCode] = useState('');
 
   const [internalCreateModal, setInternalCreateModal] = useState(false);
   const showCreateModal = isCreateModalOpen || internalCreateModal;
-  const setShowCreateModal = (open: boolean) => {
-    if (setIsCreateModalOpen) {
-      setIsCreateModalOpen(open);
-    } else {
-      setInternalCreateModal(open);
-    }
-  };
-
-  const isAuthenticated = Boolean(
-    sessionUser && (sessionUser.role !== 'ADMIN' || sessionUser.mfaVerified)
+  const setShowCreateModal = useCallback(
+    (open: boolean) => {
+      if (setIsCreateModalOpen) {
+        setIsCreateModalOpen(open);
+      } else {
+        setInternalCreateModal(open);
+      }
+    },
+    [setIsCreateModalOpen]
   );
 
+  const isPendingAdminMfa = Boolean(sessionUser?.role === 'ADMIN' && !sessionUser.mfaVerified);
+  const isAuthenticated = Boolean(sessionUser && !isPendingAdminMfa);
+
   const requestSurveyAuth = () => {
-    if (sessionUser?.role === 'ADMIN' && !sessionUser.mfaVerified && onRequireAdminMfa) {
+    if (isPendingAdminMfa && onRequireAdminMfa) {
       onRequireAdminMfa();
       return;
     }
@@ -64,6 +67,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
 
   const fillDialogRef = useRef<HTMLDialogElement>(null);
   const createDialogRef = useRef<HTMLDialogElement>(null);
+  const createTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fillTitleId = useId();
   const createTitleId = useId();
   const newTitleId = useId();
@@ -88,21 +92,44 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   const [newCategory, setNewCategory] = useState('Phương pháp dạy học');
   const [createSuccess, setCreateSuccess] = useState(false);
 
+  const clearCreateTimer = useCallback(() => {
+    if (createTimerRef.current !== null) {
+      clearTimeout(createTimerRef.current);
+      createTimerRef.current = null;
+    }
+  }, []);
+
+  const resetCreateForm = useCallback(() => {
+    setNewTitle('');
+    setNewTeamName('');
+    setNewAdvisor('');
+    setNewStudentLeader('');
+    setNewTargetAudience('');
+    setNewDescription('');
+    setNewTargetResponses(200);
+    setNewDeadline('30/06/2026');
+    setNewCategory('Phương pháp dạy học');
+  }, []);
+
+  useEffect(() => clearCreateTimer, [clearCreateTimer]);
+
   // Close survey modals immediately if user loses session / logs out
   useEffect(() => {
     if (!isAuthenticated) {
+      clearCreateTimer();
       setActiveSurveyToFill(null);
       if (showCreateModal) {
         setShowCreateModal(false);
       }
     }
-  }, [isAuthenticated, showCreateModal]);
+  }, [isAuthenticated, showCreateModal, clearCreateTimer, setShowCreateModal]);
 
   // Sync native <dialog> for filling surveys
   useEffect(() => {
     const dialog = fillDialogRef.current;
     if (!dialog) return;
     if (activeSurveyToFill && isAuthenticated) {
+      setDisplayedSurvey(activeSurveyToFill);
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
@@ -138,6 +165,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       requestSurveyAuth();
       return;
     }
+    clearCreateTimer();
     setCreateSuccess(false);
     setShowCreateModal(true);
   };
@@ -237,12 +265,12 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
 
     onAddSurvey(survey);
     setCreateSuccess(true);
-    setTimeout(() => {
+    clearCreateTimer();
+    createTimerRef.current = setTimeout(() => {
+      createTimerRef.current = null;
       setCreateSuccess(false);
       setShowCreateModal(false);
-      setNewTitle('');
-      setNewTeamName('');
-      setNewDescription('');
+      resetCreateForm();
     }, 1200);
   };
 
@@ -286,6 +314,23 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
               Đang đăng nhập bằng <strong>{sessionUser?.email}</strong>. Chế độ khảo sát hiện tại là giao diện mô phỏng dữ liệu mẫu (lưu trữ/escrow backend đầy đủ sẽ hoàn thiện ở Sprint 3–4).
             </span>
           </div>
+        </div>
+      ) : isPendingAdminMfa ? (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong>Cần hoàn tất MFA quản trị:</strong> Tài khoản admin của bạn chưa xác thực bước 2 (TOTP/mã khôi phục). Vui lòng hoàn tất MFA để thao tác khảo sát.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={requestSurveyAuth}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg shrink-0 transition-colors"
+          >
+            <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Xác thực MFA Admin</span>
+          </button>
         </div>
       ) : (
         <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -386,7 +431,14 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       {survey.currentResponses} / {survey.targetResponses} ({progressPercent}%)
                     </span>
                   </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    role="progressbar"
+                    aria-label={`Tiến độ khảo sát ${survey.title}`}
+                    aria-valuenow={progressPercent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden"
+                  >
                     <div
                       className={`h-full transition-all duration-500 rounded-full ${
                         progressPercent >= 100 ? 'bg-emerald-600' : 'bg-indigo-600'
@@ -411,6 +463,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
                       <span>Làm Khảo Sát Trực Tiếp</span>
                     </>
+                  ) : isPendingAdminMfa ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Xác thực MFA để tiếp tục</span>
+                    </>
                   ) : (
                     <>
                       <Lock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -432,9 +489,12 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           e.preventDefault();
           setActiveSurveyToFill(null);
         }}
+        onClose={() => {
+          setActiveSurveyToFill(null);
+        }}
         className="app-dialog m-auto bg-white rounded-2xl max-w-2xl w-[calc(100%-2rem)] max-h-[90vh] overflow-hidden shadow-2xl border border-slate-200 p-0"
       >
-        {activeSurveyToFill && (
+        {displayedSurvey && (
           <div className="flex flex-col max-h-[90vh]">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-indigo-950 text-white shrink-0 gap-3">
               <div className="min-w-0">
@@ -442,7 +502,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                   PHIẾU KHẢO SÁT MẪU
                 </span>
                 <h2 id={fillTitleId} className="text-sm sm:text-base font-bold text-white line-clamp-1">
-                  {activeSurveyToFill.title}
+                  {displayedSurvey.title}
                 </h2>
               </div>
               <button
@@ -457,14 +517,14 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
 
             <div className="p-6 overflow-y-auto space-y-6">
               {submissionSuccess ? (
-                <div className="py-8 text-center space-y-4">
+                <div role="status" className="py-8 text-center space-y-4">
                   <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto" aria-hidden="true" />
                   <h3 className="text-xl font-bold text-slate-900 font-academic">
                     Cảm ơn bạn đã hoàn thành khảo sát mẫu!
                   </h3>
                   <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
                     Phản hồi mô phỏng của bạn đã được cập nhật cục bộ cho nhóm{' '}
-                    <span className="font-semibold text-slate-900">{activeSurveyToFill.teamName}</span>.
+                    <span className="font-semibold text-slate-900">{displayedSurvey.teamName}</span>.
                   </p>
 
                   <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl max-w-md mx-auto text-xs text-emerald-950 space-y-1">
@@ -494,16 +554,16 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                 <form onSubmit={handleSubmitSurveyResponse} className="space-y-6">
                   <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 space-y-1.5">
                     <p className="font-medium text-slate-800">
-                      Đề tài: {activeSurveyToFill.title}
+                      Đề tài: {displayedSurvey.title}
                     </p>
-                    <p>Nhóm nghiên cứu: {activeSurveyToFill.teamName} (GVHD: {activeSurveyToFill.facultyAdvisor})</p>
+                    <p>Nhóm nghiên cứu: {displayedSurvey.teamName} (GVHD: {displayedSurvey.facultyAdvisor})</p>
                     <p className="italic text-slate-500">
                       Chế độ mô phỏng: phản hồi không được gửi ra ngoài hệ thống.
                     </p>
                   </div>
 
                   <div className="space-y-6">
-                    {activeSurveyToFill.questions.map((q, idx) => (
+                    {displayedSurvey.questions.map((q, idx) => (
                       <fieldset key={q.id} className="space-y-3 pb-4 border-b border-slate-100 last:border-0">
                         <legend className="block text-xs font-semibold text-slate-900 leading-snug mb-2">
                           {idx + 1}. {q.title} {q.required && <span className="text-rose-500">*</span>}
@@ -558,10 +618,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                           <textarea
                             rows={3}
                             aria-label={q.title}
+                            required={q.required}
                             value={typeof answers[q.id] === 'string' ? (answers[q.id] as string) : ''}
                             onChange={(e) => handleOptionChange(q.id, e.target.value)}
                             placeholder="Nhập câu trả lời hoặc suy nghĩ của bạn..."
-                            className="w-full text-xs p-3 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-900"
+                            className="w-full text-xs p-3 border border-slate-300 rounded-lg text-slate-900 focus:ring-1 focus:ring-indigo-900"
                           />
                         )}
                       </fieldset>
@@ -597,6 +658,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         aria-labelledby={createTitleId}
         onCancel={(e) => {
           e.preventDefault();
+          clearCreateTimer();
+          setShowCreateModal(false);
+        }}
+        onClose={() => {
+          clearCreateTimer();
           setShowCreateModal(false);
         }}
         className="app-dialog m-auto bg-white rounded-2xl max-w-lg w-[calc(100%-2rem)] max-h-[90vh] overflow-hidden shadow-2xl border border-slate-200 p-0"
@@ -610,7 +676,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
             <button
               type="button"
               aria-label="Đóng biểu mẫu đăng khảo sát"
-              onClick={() => setShowCreateModal(false)}
+              onClick={() => {
+                clearCreateTimer();
+                setShowCreateModal(false);
+              }}
               className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-100"
             >
               <X className="w-5 h-5" aria-hidden="true" />
@@ -639,7 +708,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="VD: Khảo sát thói quen tự học và kỹ năng công nghệ của sinh viên"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-900"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                   />
                 </div>
 
@@ -655,7 +724,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       value={newTeamName}
                       onChange={(e) => setNewTeamName(e.target.value)}
                       placeholder="Nhóm NCKH mẫu 1"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     />
                   </div>
                   <div>
@@ -668,7 +737,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       value={newStudentLeader}
                       onChange={(e) => setNewStudentLeader(e.target.value)}
                       placeholder="Nguyễn Văn A"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     />
                   </div>
                 </div>
@@ -684,7 +753,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       value={newAdvisor}
                       onChange={(e) => setNewAdvisor(e.target.value)}
                       placeholder="Cố vấn hướng dẫn mẫu"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     />
                   </div>
                   <div>
@@ -695,7 +764,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       id={newCategoryId}
                       value={newCategory}
                       onChange={(e) => setNewCategory(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     >
                       <option value="Phương pháp dạy học">Phương pháp dạy học</option>
                       <option value="Công nghệ giáo dục">Công nghệ giáo dục &amp; AI</option>
@@ -716,8 +785,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       min="10"
                       max="1000"
                       value={newTargetResponses}
-                      onChange={(e) => setNewTargetResponses(Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setNewTargetResponses(raw === '' ? 10 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     />
                   </div>
                   <div>
@@ -729,7 +801,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                       type="text"
                       value={newDeadline}
                       onChange={(e) => setNewDeadline(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                     />
                   </div>
                 </div>
@@ -744,7 +816,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     value={newTargetAudience}
                     onChange={(e) => setNewTargetAudience(e.target.value)}
                     placeholder="Sinh viên năm 1 - 4..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                   />
                 </div>
 
@@ -759,14 +831,17 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     value={newDescription}
                     onChange={(e) => setNewDescription(e.target.value)}
                     placeholder="Mô tả mục tiêu nghiên cứu và ý nghĩa của việc thu thập dữ liệu..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                   />
                 </div>
 
                 <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => setShowCreateModal(false)}
+                    onClick={() => {
+                      clearCreateTimer();
+                      setShowCreateModal(false);
+                    }}
                     className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg"
                   >
                     Hủy bỏ

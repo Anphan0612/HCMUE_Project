@@ -358,7 +358,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-6 space-y-5">
               <div className="text-xs font-semibold text-indigo-900 tracking-wider uppercase">
-                GIỚI THIỆU TỔNG QUAN
+                GIỚI THIỆU TỔNG QUAN (DỮ LIỆU MẪU MINH HỌA)
               </div>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 font-academic leading-snug">
                 Khoa Khoa Học Giáo Dục - Tiên Phong Sáng Tạo & Đổi Mới Sư Phạm
@@ -384,7 +384,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     <span>Tầm Nhìn 2030</span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Trở thành trung tâm nghiên cứu khoa học giáo dục và sư phạm ứng dụng đạt chuẩn khu vực Đông Nam Á (AUN-QA).
+                    Minh họa tầm nhìn trung tâm nghiên cứu khoa học giáo dục và sư phạm ứng dụng theo định hướng chất lượng khu vực.
                   </p>
                 </div>
               </div>

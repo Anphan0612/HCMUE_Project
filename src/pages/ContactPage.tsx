@@ -174,27 +174,28 @@ export const ContactPage: React.FC = () => {
             </div>
 
             {isSubmitted ? (
-              <div className="py-10 text-center space-y-4">
-                <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto animate-bounce" />
+              <div role="status" className="py-10 text-center space-y-4">
+                <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto" aria-hidden="true" />
                 <h3 className="text-xl font-bold text-slate-900 font-academic">
-                  Gửi yêu cầu hỗ trợ thành công!
+                  Đã tạo phiếu thắc mắc mô phỏng!
                 </h3>
                 <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                  Cảm ơn sinh viên <span className="font-semibold text-slate-900">{senderName}</span>. Yêu cầu tư vấn của bạn đã được chuyển đến Trợ lý NCKH Khoa KHGD.
+                  Cảm ơn <span className="font-semibold text-slate-900">{senderName}</span>. Biểu mẫu này chỉ chạy cục bộ trên trình duyệt để minh họa giao diện (không gửi email thực tế).
                 </p>
 
                 <div className="p-4 bg-stone-50 border border-slate-200 rounded-xl max-w-sm mx-auto text-xs space-y-1">
-                  <div className="text-slate-500">Mã phiếu tiếp nhận (Tracking Ticket):</div>
+                  <div className="text-slate-500">Mã phiếu tiếp nhận (Tracking Ticket — demo):</div>
                   <div className="text-base font-mono font-bold text-indigo-950 tracking-wider">
                     {ticketId}
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    Phản hồi sẽ được gửi đến email: <span className="font-medium text-slate-800">{email}</span>
+                    Email nhập mẫu: <span className="font-medium text-slate-800">{email}</span>
                   </div>
                 </div>
 
                 <div className="pt-4">
                   <button
+                    type="button"
                     onClick={() => {
                       setIsSubmitted(false);
                       setMessage('');
@@ -282,7 +283,7 @@ export const ContactPage: React.FC = () => {
                     id={inquiryTypeId}
                     value={inquiryType}
                     onChange={(e) => setInquiryType(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                   >
                     <option value="Đăng ký đề tài">Thắc mắc về Đăng ký đề tài &amp; Thuyết minh Mẫu 01</option>
                     <option value="Tìm GVHD">Cần kết nối &amp; Giới thiệu Giảng viên hướng dẫn</option>

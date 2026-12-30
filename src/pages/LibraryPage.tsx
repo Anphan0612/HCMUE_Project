@@ -98,7 +98,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             Trang 6: Thư Viện NCKH & Thư Viện Số Nhà Trường
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-            Tra cứu toàn văn các đề tài nghiên cứu khoa học sinh viên đã bảo vệ thành công, đọc tóm tắt (Abstract) và kết nối trực tiếp hệ thống Thư viện số DSpace và cơ sở dữ liệu quốc tế ERIC.
+            Tra cứu các đề tài nghiên cứu khoa học mẫu minh họa, đọc tóm tắt (Abstract) và mở liên kết tới các nguồn tài nguyên học thuật mở như DOAJ, ERIC và NASATI.
           </p>
         </div>
 
@@ -284,7 +284,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 Không Gian Nghiên Cứu Và Kết Nối Dữ Liệu Học Thuật Mở
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 max-w-2xl mt-1 leading-relaxed">
-                Sinh viên Khoa KHGD được cấp quyền truy cập tài nguyên nghiên cứu toàn văn, kho luận án tiến sĩ và hệ thống máy chủ thư viện số 24/7 bằng tài khoản email trường.
+                Danh sách minh họa các liên kết học thuật công khai (DOAJ, ERIC, NASATI, VNIES) để tham khảo tài liệu nghiên cứu mở.
               </p>
             </div>
           </div>
@@ -325,7 +325,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   <a
                     href={res.accessUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="px-4 py-2 bg-indigo-950 hover:bg-indigo-900 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
                   >
                     <span>Truy cập Cổng Thư viện</span>

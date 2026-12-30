@@ -60,7 +60,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({ news }) => {
             Hạn chót nộp toàn văn NCKH cấp Trường: <strong>20/05/2026</strong>
           </p>
           <p className="text-[11px] text-rose-600">
-            Nộp trực tiếp tại Văn phòng Khoa KHGD (P.304-A4)
+            (Mốc thời gian và địa điểm mẫu minh họa — không phải thông báo chính thức)
           </p>
         </div>
       </div>

@@ -254,9 +254,9 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       className="app-dialog mx-auto mt-20 mb-auto w-[calc(100%-2rem)] max-w-2xl bg-white rounded-xl shadow-2xl border border-slate-200 p-0 overflow-hidden"
     >
-      <h1 id={titleId} className="visually-hidden">
+      <h2 id={titleId} className="visually-hidden">
         Tìm kiếm nhanh trên Cổng NCKH mẫu
-      </h1>
+      </h2>
 
       {/* Search Input Bar */}
       <div className="relative flex items-center px-4 py-3.5 border-b border-slate-200">
@@ -333,8 +333,10 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onNavigate(res.page);
-                    void closeDialogWithAnimation();
+                    const targetPage = res.page;
+                    void closeDialogWithAnimation().then(() => {
+                      onNavigate(targetPage);
+                    });
                   }}
                   className="w-full text-left p-2.5 rounded-lg hover:bg-indigo-50/70 border border-transparent hover:border-indigo-100 transition-all flex items-start justify-between gap-3 group"
                 >

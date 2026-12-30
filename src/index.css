@@ -21,6 +21,13 @@
     outline: 2px solid #312e81;
     outline-offset: 2px;
   }
+
+  /* High-contrast focus ring on dark surfaces (WCAG 1.4.11 >= 3:1) */
+  :where(footer, .bg-slate-950, .bg-slate-900, .bg-indigo-950, .bg-indigo-900, .from-indigo-950)
+    :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid #fbbf24;
+    outline-offset: 2px;
+  }
 }
 
 /* Visually hidden utility that reveals on focus (for skip links) */

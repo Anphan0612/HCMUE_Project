@@ -50,6 +50,9 @@ export const Header: React.FC<HeaderProps> = ({
     if (!mobileMenuOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || document.querySelector('dialog[open]')) {
+          return;
+        }
         e.preventDefault();
         setMobileMenuOpen(false);
         menuButtonRef.current?.focus();
@@ -114,28 +117,6 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
             </div>
           </button>
-
-          {/* Zone 2: Navigation Links (Desktop) */}
-          <nav aria-label="Chính" className="hidden xl:flex items-center gap-1 min-w-0 overflow-x-auto py-1">
-            {navItems.map((item) => {
-              const isActive = currentPage === item.id;
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  onClick={() => onNavigate(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`px-3 py-2 text-sm font-medium rounded-md transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 border-b-2 ${
-                    isActive
-                      ? 'text-indigo-950 bg-indigo-50 font-semibold border-indigo-900'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border-transparent'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
 
           {/* Zone 3: Primary Actions (Search & Auth/Quick Action) */}
           <div className="flex items-center gap-2 shrink-0">
@@ -233,7 +214,7 @@ export const Header: React.FC<HeaderProps> = ({
               ref={menuButtonRef}
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
-              className="xl:hidden p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
               aria-label={mobileMenuOpen ? 'Đóng menu' : 'Mở menu'}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-menu"
@@ -248,26 +229,31 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Secondary desktop sub-navigation for medium screens (between 1024px and 1280px) */}
-      <nav aria-label="Phụ" className="hidden lg:flex xl:hidden border-t border-slate-100 bg-slate-50/70 px-6 py-2 overflow-x-auto gap-2">
-        {navItems.map((item) => {
-          const isActive = currentPage === item.id;
-          return (
-            <button
-              type="button"
-              key={item.id}
-              onClick={() => onNavigate(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-all whitespace-nowrap shrink-0 border-b-2 ${
-                isActive
-                  ? 'text-indigo-950 bg-white shadow-xs font-semibold border-indigo-900'
-                  : 'text-slate-600 hover:text-slate-900 border-transparent'
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
+      {/* Full-width Desktop Primary Navigation Row (prevents clipping of 8 items at >= 1024px) */}
+      <nav aria-label="Chính" className="hidden lg:block border-t border-slate-100 bg-slate-50/70">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-1 overflow-x-auto py-1.5">
+          {navItems.map((item) => {
+            const isActive = currentPage === item.id;
+            return (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => onNavigate(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 border-b-2 ${
+                  isActive
+                    ? 'text-indigo-950 bg-white shadow-xs font-semibold border-indigo-900'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/70 border-transparent'
+                }`}
+              >
+                <span className={isActive ? 'text-indigo-900' : 'text-slate-400'} aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       {/* Mobile Menu Drawer */}
@@ -275,7 +261,7 @@ export const Header: React.FC<HeaderProps> = ({
         <nav
           id="mobile-nav-menu"
           aria-label="Di động"
-          className="xl:hidden border-t border-slate-200 bg-white shadow-lg"
+          className="lg:hidden border-t border-slate-200 bg-white shadow-lg"
         >
           <div className="max-w-7xl mx-auto px-4 py-4 space-y-1">
             {navItems.map((item) => {

@@ -18,12 +18,19 @@ import {
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { QuickSearchModal } from './components/QuickSearchModal';
-import { AuthTestHarnessModal } from './components/dev/AuthTestHarnessModal';
 import { StudentOtpLoginModal } from './components/StudentOtpLoginModal';
 import { StudentProfileModal } from './components/StudentProfileModal';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { AdminManagementPanel } from './components/AdminManagementPanel';
 import { AuthSessionUser, fetchCurrentSession } from './services/auth/authApi';
+
+const AuthTestHarnessModal = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('./components/dev/AuthTestHarnessModal').then((m) => ({
+        default: m.AuthTestHarnessModal,
+      }))
+    )
+  : null;
 
 import { HomePage } from './pages/HomePage';
 import { ActivitiesPage } from './pages/ActivitiesPage';
@@ -134,15 +141,17 @@ export default function App() {
   }, []);
 
   const handleOpenNewSurveyModal = useCallback(() => {
-    handleNavigate('surveys');
     if (!sessionUser) {
+      setCurrentPage('surveys');
       setIsOtpLoginModalOpen(true);
       return;
     }
     if (sessionUser.role === 'ADMIN' && !sessionUser.mfaVerified) {
+      setCurrentPage('surveys');
       setIsAdminAuthModalOpen(true);
       return;
     }
+    handleNavigate('surveys');
     setIsNewSurveyModalOpen(true);
   }, [handleNavigate, sessionUser]);
 
@@ -317,19 +326,21 @@ export default function App() {
         onMfaOrSessionLost={(reason) => {
           if (reason === 'session-expired') {
             setSessionUser(null);
-            setIsNewSurveyModalOpen(false);
           }
+          setIsNewSurveyModalOpen(false);
           setIsAdminPanelOpen(false);
           setIsAdminAuthModalOpen(true);
         }}
       />
 
       {/* Auth & Demographic Classification Test Harness Modal (DEV only) */}
-      {IS_DEV && (
-        <AuthTestHarnessModal
-          isOpen={isAuthTestModalOpen}
-          onClose={() => setIsAuthTestModalOpen(false)}
-        />
+      {IS_DEV && AuthTestHarnessModal && isAuthTestModalOpen && (
+        <React.Suspense fallback={null}>
+          <AuthTestHarnessModal
+            isOpen={isAuthTestModalOpen}
+            onClose={() => setIsAuthTestModalOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {/* Footer */}
