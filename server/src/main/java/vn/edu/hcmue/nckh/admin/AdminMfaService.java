@@ -7,21 +7,27 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.admin.dto.AdminMfaSetupResponse;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
+import vn.edu.hcmue.nckh.auth.SessionService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.user.User;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
  * Manages TOTP MFA enrollment, replay-safe verification, brute-force lockout,
- * and single-use HMAC-hashed recovery codes for ADMIN accounts.
+ * single-use HMAC-hashed recovery codes, and atomic MFA session rotation for ADMIN accounts.
  * Never logs plaintext secrets, TOTP codes, or recovery codes.
  */
 @Service
 public class AdminMfaService {
 
     private static final int TOTP_SKEW_STEPS = 1;
+
+    public record EnrollmentResult(List<String> recoveryCodes, SessionService.IssuedSession session) {}
+
+    public record RecoveryResult(int remainingRecoveryCodes, SessionService.IssuedSession session) {}
 
     private record MfaSecretRow(
             String secretCiphertext,
@@ -34,6 +40,7 @@ public class AdminMfaService {
     private final TotpCryptoService totpCryptoService;
     private final AdminAttemptService adminAttemptService;
     private final AuditLogService auditLogService;
+    private final SessionService sessionService;
     private final int maxFailedAttempts;
     private final int lockoutMinutes;
 
@@ -42,6 +49,7 @@ public class AdminMfaService {
             TotpCryptoService totpCryptoService,
             AdminAttemptService adminAttemptService,
             AuditLogService auditLogService,
+            SessionService sessionService,
             @Value("${app.mfa.max-failed-attempts:5}") int maxFailedAttempts,
             @Value("${app.mfa.lockout-minutes:15}") int lockoutMinutes
     ) {
@@ -49,6 +57,7 @@ public class AdminMfaService {
         this.totpCryptoService = totpCryptoService;
         this.adminAttemptService = adminAttemptService;
         this.auditLogService = auditLogService;
+        this.sessionService = sessionService;
         this.maxFailedAttempts = maxFailedAttempts;
         this.lockoutMinutes = lockoutMinutes;
     }
@@ -69,16 +78,17 @@ public class AdminMfaService {
     @Transactional
     public AdminMfaSetupResponse beginSetup(User currentUser, String clientIp) {
         User admin = PrincipalAssertions.requireAdmin(currentUser);
-        OptionalRowResult existing = loadSecretRow(admin.getId());
-        if (existing.row() != null) {
-            if (existing.row().enrolled()) {
+        Optional<MfaSecretRow> existing = loadSecretRow(admin.getId());
+        if (existing.isPresent()) {
+            MfaSecretRow row = existing.get();
+            if (row.enrolled()) {
                 throw new BusinessException(
                         "MFA/TOTP đã được kích hoạt cho tài khoản này.",
                         HttpStatus.CONFLICT,
                         "MFA_ALREADY_ENROLLED"
                 );
             }
-            assertNotLocked(existing.row());
+            assertNotLocked(row);
         }
 
         String base32Secret = totpCryptoService.generateBase32Secret();
@@ -124,7 +134,13 @@ public class AdminMfaService {
     }
 
     @Transactional
-    public List<String> confirmEnrollment(User currentUser, String totpCode, String clientIp) {
+    public EnrollmentResult confirmEnrollment(
+            User currentUser,
+            String totpCode,
+            String priorRawToken,
+            String clientIp,
+            String userAgent
+    ) {
         User admin = PrincipalAssertions.requireAdmin(currentUser);
         MfaSecretRow row = loadSecretRow(admin.getId())
                 .orElseThrow(() -> new BusinessException(
@@ -159,74 +175,68 @@ public class AdminMfaService {
                     updated_at = clock_timestamp()
                 WHERE user_id = ?
                   AND enrolled_at IS NULL
+                  AND (locked_until IS NULL OR locked_until <= clock_timestamp())
                 """,
                 matchedStep.getAsLong(),
                 admin.getId()
         );
         if (updated == 0) {
+            Optional<MfaSecretRow> latest = loadSecretRow(admin.getId());
+            if (latest.isPresent() && latest.get().enrolled()) {
+                throw new BusinessException(
+                        "MFA/TOTP đã được kích hoạt cho tài khoản này.",
+                        HttpStatus.CONFLICT,
+                        "MFA_ALREADY_ENROLLED"
+                );
+            }
             throw new BusinessException(
-                    "MFA/TOTP đã được kích hoạt cho tài khoản này.",
-                    HttpStatus.CONFLICT,
-                    "MFA_ALREADY_ENROLLED"
+                    "Xác thực MFA tạm thời bị khóa do nhập sai nhiều lần. Vui lòng thử lại sau.",
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "MFA_LOCKED"
             );
         }
 
         List<String> recoveryCodes = replaceRecoveryCodes(admin.getId());
         auditLogService.record("ADMIN_MFA_ENROLLED", admin.getId(), admin.getId(), "totp_confirmed", clientIp, null);
-        return recoveryCodes;
-    }
-
-    @Transactional
-    public void verifyTotp(User currentUser, String totpCode, String clientIp) {
-        User admin = PrincipalAssertions.requireAdmin(currentUser);
-        MfaSecretRow row = loadSecretRow(admin.getId())
-                .filter(MfaSecretRow::enrolled)
-                .orElseThrow(() -> new BusinessException(
-                        "Tài khoản quản trị chưa kích hoạt MFA/TOTP.",
-                        HttpStatus.BAD_REQUEST,
-                        "MFA_NOT_ENROLLED"
-                ));
-
-        assertNotLocked(row);
-
-        String secret = totpCryptoService.decryptSecret(row.secretCiphertext(), admin.getId());
-        long nowEpoch = fetchDbEpochSeconds();
-        OptionalLong matchedStep = totpCryptoService.verifyTotp(secret, totpCode, nowEpoch, TOTP_SKEW_STEPS);
-        if (matchedStep.isEmpty()) {
-            handleFailedMfa(admin.getId(), clientIp, "verify_invalid_code", "INVALID_MFA_CODE", "Mã TOTP không hợp lệ.");
-        }
-
-        long step = matchedStep.getAsLong();
-        int updated = jdbcTemplate.update(
-                """
-                UPDATE admin_mfa_secrets
-                SET last_used_time_step = ?,
-                    failed_attempts = 0,
-                    locked_until = NULL,
-                    updated_at = clock_timestamp()
-                WHERE user_id = ?
-                  AND enrolled_at IS NOT NULL
-                  AND (last_used_time_step IS NULL OR last_used_time_step < ?)
-                """,
-                step,
-                admin.getId(),
-                step
+        SessionService.IssuedSession session = sessionService.rotateSession(
+                priorRawToken,
+                admin,
+                clientIp,
+                userAgent,
+                true,
+                SessionService.REVOKE_REASON_ROTATED_ON_MFA
         );
-        if (updated == 0) {
-            handleFailedMfa(
-                    admin.getId(),
-                    clientIp,
-                    "verify_replayed_code",
-                    "MFA_CODE_REPLAYED",
-                    "Mã TOTP này đã được sử dụng. Vui lòng chờ mã tiếp theo."
-            );
-        }
-
-        auditLogService.record("ADMIN_MFA_VERIFIED", admin.getId(), admin.getId(), "totp_verified", clientIp, null);
+        return new EnrollmentResult(recoveryCodes, session);
     }
 
     @Transactional
-    public int consumeRecoveryCode(User currentUser, String recoveryCode, String clientIp) {
+    public SessionService.IssuedSession verifyTotp(
+            User currentUser,
+            String totpCode,
+            String priorRawToken,
+            String clientIp,
+            String userAgent
+    ) {
+        User admin = PrincipalAssertions.requireAdmin(currentUser);
+        verifyTotpOnly(admin, totpCode, clientIp);
+        return sessionService.rotateSession(
+                priorRawToken,
+                admin,
+                clientIp,
+                userAgent,
+                true,
+                SessionService.REVOKE_REASON_ROTATED_ON_MFA
+        );
+    }
+
+    @Transactional
+    public RecoveryResult consumeRecoveryCode(
+            User currentUser,
+            String recoveryCode,
+            String priorRawToken,
+            String clientIp,
+            String userAgent
+    ) {
         User admin = PrincipalAssertions.requireAdmin(currentUser);
         MfaSecretRow row = loadSecretRow(admin.getId())
                 .filter(MfaSecretRow::enrolled)
@@ -261,7 +271,27 @@ public class AdminMfaService {
             handleFailedMfa(admin.getId(), clientIp, "recovery_invalid_or_used", "INVALID_RECOVERY_CODE", "Mã khôi phục không hợp lệ hoặc đã được sử dụng.");
         }
 
-        adminAttemptService.resetFailedMfa(admin.getId());
+        // Inline atomic reset in the same transaction so a concurrent lockout rolls back code consumption
+        int resetUpdated = jdbcTemplate.update(
+                """
+                UPDATE admin_mfa_secrets
+                SET failed_attempts = 0,
+                    locked_until = NULL,
+                    updated_at = clock_timestamp()
+                WHERE user_id = ?
+                  AND enrolled_at IS NOT NULL
+                  AND (locked_until IS NULL OR locked_until <= clock_timestamp())
+                """,
+                admin.getId()
+        );
+        if (resetUpdated == 0) {
+            throw new BusinessException(
+                    "Xác thực MFA tạm thời bị khóa do nhập sai nhiều lần. Vui lòng thử lại sau.",
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "MFA_LOCKED"
+            );
+        }
+
         Integer remaining = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM admin_recovery_codes WHERE user_id = ? AND used_at IS NULL",
                 Integer.class,
@@ -276,16 +306,80 @@ public class AdminMfaService {
                 clientIp,
                 "{\"remaining\":" + remainingCount + "}"
         );
-        return remainingCount;
+        SessionService.IssuedSession session = sessionService.rotateSession(
+                priorRawToken,
+                admin,
+                clientIp,
+                userAgent,
+                true,
+                SessionService.REVOKE_REASON_ROTATED_ON_MFA
+        );
+        return new RecoveryResult(remainingCount, session);
     }
 
     @Transactional
     public List<String> regenerateRecoveryCodes(User currentUser, String totpCode, String clientIp) {
         User admin = PrincipalAssertions.requireAdmin(currentUser);
-        verifyTotp(admin, totpCode, clientIp);
+        verifyTotpOnly(admin, totpCode, clientIp);
         List<String> newCodes = replaceRecoveryCodes(admin.getId());
         auditLogService.record("ADMIN_RECOVERY_REGENERATED", admin.getId(), admin.getId(), "recovery_codes_rotated", clientIp, null);
         return newCodes;
+    }
+
+    private void verifyTotpOnly(User admin, String totpCode, String clientIp) {
+        MfaSecretRow row = loadSecretRow(admin.getId())
+                .filter(MfaSecretRow::enrolled)
+                .orElseThrow(() -> new BusinessException(
+                        "Tài khoản quản trị chưa kích hoạt MFA/TOTP.",
+                        HttpStatus.BAD_REQUEST,
+                        "MFA_NOT_ENROLLED"
+                ));
+
+        assertNotLocked(row);
+
+        String secret = totpCryptoService.decryptSecret(row.secretCiphertext(), admin.getId());
+        long nowEpoch = fetchDbEpochSeconds();
+        OptionalLong matchedStep = totpCryptoService.verifyTotp(secret, totpCode, nowEpoch, TOTP_SKEW_STEPS);
+        if (matchedStep.isEmpty()) {
+            handleFailedMfa(admin.getId(), clientIp, "verify_invalid_code", "INVALID_MFA_CODE", "Mã TOTP không hợp lệ.");
+        }
+
+        long step = matchedStep.getAsLong();
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE admin_mfa_secrets
+                SET last_used_time_step = ?,
+                    failed_attempts = 0,
+                    locked_until = NULL,
+                    updated_at = clock_timestamp()
+                WHERE user_id = ?
+                  AND enrolled_at IS NOT NULL
+                  AND (locked_until IS NULL OR locked_until <= clock_timestamp())
+                  AND (last_used_time_step IS NULL OR last_used_time_step < ?)
+                """,
+                step,
+                admin.getId(),
+                step
+        );
+        if (updated == 0) {
+            Optional<MfaSecretRow> latest = loadSecretRow(admin.getId());
+            if (latest.isPresent() && latest.get().locked()) {
+                throw new BusinessException(
+                        "Xác thực MFA tạm thời bị khóa do nhập sai nhiều lần. Vui lòng thử lại sau.",
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "MFA_LOCKED"
+                );
+            }
+            handleFailedMfa(
+                    admin.getId(),
+                    clientIp,
+                    "verify_replayed_code",
+                    "MFA_CODE_REPLAYED",
+                    "Mã TOTP này đã được sử dụng. Vui lòng chờ mã tiếp theo."
+            );
+        }
+
+        auditLogService.record("ADMIN_MFA_VERIFIED", admin.getId(), admin.getId(), "totp_verified", clientIp, null);
     }
 
     private List<String> replaceRecoveryCodes(Long userId) {
@@ -305,7 +399,7 @@ public class AdminMfaService {
         return codes;
     }
 
-    private OptionalRowResult loadSecretRow(Long userId) {
+    private Optional<MfaSecretRow> loadSecretRow(Long userId) {
         List<MfaSecretRow> rows = jdbcTemplate.query(
                 """
                 SELECT secret_ciphertext,
@@ -327,23 +421,7 @@ public class AdminMfaService {
                 },
                 userId
         );
-        return new OptionalRowResult(rows.isEmpty() ? null : rows.getFirst());
-    }
-
-    private record OptionalRowResult(MfaSecretRow row) {
-        MfaSecretRow orElseThrow(java.util.function.Supplier<RuntimeException> supplier) {
-            if (row == null) {
-                throw supplier.get();
-            }
-            return row;
-        }
-
-        OptionalRowResult filter(java.util.function.Predicate<MfaSecretRow> predicate) {
-            if (row == null || !predicate.test(row)) {
-                return new OptionalRowResult(null);
-            }
-            return this;
-        }
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
     private void assertNotLocked(MfaSecretRow row) {

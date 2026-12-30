@@ -122,15 +122,22 @@ public class SecurityConfig {
                             "/api/auth/logout",
                             "/api/admin/auth/login"
                     ).permitAll();
+                    auth.requestMatchers(HttpMethod.GET, "/api/auth/me")
+                            .hasAnyRole("STUDENT", "LECTURER", "ADMIN", "ADMIN_MFA_PENDING");
                     auth.requestMatchers("/api/admin/mfa/recovery-codes/regenerate").hasRole("ADMIN");
-                    auth.requestMatchers("/api/admin/mfa/**").hasAnyRole("ADMIN_MFA_PENDING", "ADMIN");
+                    auth.requestMatchers(
+                            "/api/admin/mfa/setup",
+                            "/api/admin/mfa/confirm",
+                            "/api/admin/mfa/verify",
+                            "/api/admin/mfa/recover"
+                    ).hasAnyRole("ADMIN_MFA_PENDING", "ADMIN");
                     auth.requestMatchers("/api/admin/**").hasRole("ADMIN");
                     auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
                     if (swaggerEnabled) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
-                    // /api/auth/me, /api/users/**, /api/groups/**, /api/surveys/**, /api/wallet/** and all other endpoints require a valid session
-                    auth.anyRequest().authenticated();
+                    // All non-MFA authenticated business routes explicitly exclude ROLE_ADMIN_MFA_PENDING -> 403 MFA_REQUIRED
+                    auth.anyRequest().hasAnyRole("STUDENT", "LECTURER", "ADMIN");
                 })
                 .addFilterBefore(sessionAuthFilter, UsernamePasswordAuthenticationFilter.class);
 

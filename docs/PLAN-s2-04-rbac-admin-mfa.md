@@ -47,3 +47,14 @@
 - `docker compose -p hcmue-e01-ci -f docker-compose.test.yml up --abort-on-container-exit --exit-code-from tests` -> `PASS` (all unit tests including `TotpCryptoServiceTest` & `AdminLogSafetyTest`, plus PostgreSQL 16 ITs including `AdminRbacMfaPostgreSqlIT`)
 - Remote GitHub Actions CI (`frontend`, `backend`, `infrastructure`, `images`) -> `PASS`
 - Clean-context review + cross-family review sign-off before owner merges PR.
+
+---
+
+## 4. Round 2 Hardening Notes (`attack-the-premise`, 2026-12-30)
+
+- **Survey DTO redaction:** `GET /api/surveys`, `GET /api/surveys/{id}`, and `POST /api/surveys` all return `SurveyResponse`, and `Survey.secretCompletionCode` is annotated `@JsonIgnore` as defense-in-depth.
+- **Strict `ROLE_ADMIN_MFA_PENDING` boundary:** Pending admin sessions are restricted exclusively to `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/auth/csrf`, and `/api/admin/mfa/{setup,confirm,verify,recover}`; all other routes return `403 MFA_REQUIRED`.
+- **Atomic MFA + session rotation:** `AdminMfaService` executes MFA state transitions and `SessionService.rotateSession(...)` in a single `@Transactional` boundary (cookie emitted only post-commit). Success updates include `locked_until IS NULL OR locked_until <= clock_timestamp()` without `FOR UPDATE` (avoids deadlock with `REQUIRES_NEW` failure increments).
+- **Brute-force & IP throttling:** Failure counters reset to `1` once lockout expires; `POST /api/admin/auth/login` enforces PostgreSQL per-IP rate limiting (`20/15m` via `otp_rate_limit_events`, skipping unauthenticated `audit_logs` writes when throttled) and uniform dummy BCrypt timing on locked accounts.
+- **Bootstrap & key separation:** `TotpCryptoService` requires non-null `userId` AAD; `AdminBootstrapRunner` rejects whitespace-only passwords and requires dedicated `APP_MFA_*` keys in `staging`/`prod` whenever bootstrap is configured OR admin rows already exist in PostgreSQL (while allowing admin-free staging smoke boots).
+- **Frontend state & test coverage:** Fixed `AdminAuthModal` `recovery-display` reset, `AdminManagementPanel` selective 401 handling + `session-expired` cleanup in `App.tsx`, full-path `AdminLogSafetyTest`, new `AdminBootstrapRunnerTest`, deterministic TOTP replay IT, and IT coverage for `GET /api/surveys`, `ROLE_ADMIN_MFA_PENDING`, `CANNOT_LOCK_ADMIN`, LIKE escaping, lockout expiry reset, CSRF, and IP throttling.

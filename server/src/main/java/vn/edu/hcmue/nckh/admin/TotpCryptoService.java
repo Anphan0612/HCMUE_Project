@@ -155,19 +155,16 @@ public class TotpCryptoService {
         return matchedStep;
     }
 
-    public String encryptSecret(String plaintextBase32) {
-        return encryptSecret(plaintextBase32, null);
-    }
-
     public String encryptSecret(String plaintextBase32, Long userId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId must not be null for MFA secret AAD binding");
+        }
         try {
             byte[] iv = new byte[GCM_IV_BYTES];
             secureRandom.nextBytes(iv);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKeyBytes, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
-            if (userId != null) {
-                cipher.updateAAD(("HCMUE-MFA-USER:" + userId).getBytes(StandardCharsets.UTF_8));
-            }
+            cipher.updateAAD(("HCMUE-MFA-USER:" + userId).getBytes(StandardCharsets.UTF_8));
             byte[] ciphertext = cipher.doFinal(plaintextBase32.getBytes(StandardCharsets.UTF_8));
             byte[] combined = new byte[iv.length + ciphertext.length];
             System.arraycopy(iv, 0, combined, 0, iv.length);
@@ -178,11 +175,10 @@ public class TotpCryptoService {
         }
     }
 
-    public String decryptSecret(String storedCiphertext) {
-        return decryptSecret(storedCiphertext, null);
-    }
-
     public String decryptSecret(String storedCiphertext, Long userId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId must not be null for MFA secret AAD binding");
+        }
         if (storedCiphertext == null || !storedCiphertext.startsWith(CIPHER_PREFIX)) {
             throw new IllegalStateException("Unsupported MFA ciphertext format");
         }
@@ -198,9 +194,7 @@ public class TotpCryptoService {
 
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKeyBytes, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
-            if (userId != null) {
-                cipher.updateAAD(("HCMUE-MFA-USER:" + userId).getBytes(StandardCharsets.UTF_8));
-            }
+            cipher.updateAAD(("HCMUE-MFA-USER:" + userId).getBytes(StandardCharsets.UTF_8));
             byte[] plaintext = cipher.doFinal(ciphertext);
             return new String(plaintext, StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException ex) {

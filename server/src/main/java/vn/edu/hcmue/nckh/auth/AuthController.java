@@ -31,6 +31,8 @@ public class AuthController {
 
     private static final String VERIFIED_MAILBOX_DESCRIPTION =
             "Đã xác thực quyền truy cập hộp thư @student.hcmue.edu.vn";
+    private static final String ADMIN_TRUST_DESCRIPTION =
+            "Tài khoản quản trị viên hệ thống (bắt buộc MFA/TOTP)";
 
     private final OtpService otpService;
     private final UserService userService;
@@ -121,14 +123,15 @@ public class AuthController {
             );
         }
 
-        // Session fixation defense: revoke any pre-existing session cookie before issuing a new one
-        authCookieHelper.extractSessionToken(httpRequest)
-                .ifPresent(prior -> sessionService.revokeByRawToken(prior, SessionService.REVOKE_REASON_ROTATED_ON_LOGIN));
-
-        SessionService.IssuedSession issued = sessionService.createSession(
+        // Session fixation defense: atomically revoke any pre-existing session cookie and issue a new one
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        SessionService.IssuedSession issued = sessionService.rotateSession(
+                priorRawToken,
                 user,
                 clientIp,
-                httpRequest.getHeader("User-Agent")
+                httpRequest.getHeader("User-Agent"),
+                false,
+                SessionService.REVOKE_REASON_ROTATED_ON_LOGIN
         );
         authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 
@@ -166,6 +169,9 @@ public class AuthController {
     }
 
     public static AuthResponse toAuthResponse(User user, boolean mfaVerified, boolean mfaEnrolled) {
+        String trustDescription = "ADMIN".equalsIgnoreCase(user.getRole())
+                ? ADMIN_TRUST_DESCRIPTION
+                : VERIFIED_MAILBOX_DESCRIPTION;
         return new AuthResponse(
                 null,
                 user.getId(),
@@ -177,7 +183,7 @@ public class AuthController {
                 user.getFacultyName(),
                 user.getRole(),
                 user.getTrustLevel(),
-                VERIFIED_MAILBOX_DESCRIPTION,
+                trustDescription,
                 user.getMajorName(),
                 user.getAdvisorName(),
                 user.isProfileSelfDeclared(),

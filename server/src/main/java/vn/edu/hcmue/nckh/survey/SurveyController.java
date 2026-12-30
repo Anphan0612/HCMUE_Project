@@ -31,9 +31,19 @@ public class SurveyController {
 
     @GetMapping
     @Operation(summary = "Lấy danh sách các khảo sát đang mở cho sinh viên làm")
-    public ResponseEntity<ApiResponse<List<Survey>>> getActiveSurveys(@AuthenticationPrincipal User currentUser) {
-        PrincipalAssertions.requireAuthenticated(currentUser);
-        return ResponseEntity.ok(ApiResponse.ok(surveyService.getActiveSurveys()));
+    public ResponseEntity<ApiResponse<List<SurveyResponse>>> getActiveSurveys(
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        boolean verifiedAdmin = isVerifiedAdmin(principal, httpRequest);
+        List<SurveyResponse> responses = surveyService.getActiveSurveys().stream()
+                .map(s -> SurveyResponse.from(
+                        s,
+                        verifiedAdmin || (s.getCreatorId() != null && s.getCreatorId().equals(principal.getId()))
+                ))
+                .toList();
+        return ResponseEntity.ok(ApiResponse.ok(responses));
     }
 
     @GetMapping("/{id}")
@@ -45,29 +55,36 @@ public class SurveyController {
     ) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
         Survey survey = surveyService.getById(id);
-        boolean isVerifiedAdmin = "ADMIN".equalsIgnoreCase(principal.getRole())
-                && Boolean.TRUE.equals(httpRequest.getAttribute(SessionAuthFilter.ATTR_MFA_VERIFIED));
+        boolean verifiedAdmin = isVerifiedAdmin(principal, httpRequest);
         boolean isCreator = survey.getCreatorId() != null && survey.getCreatorId().equals(principal.getId());
-        if (!"ACTIVE".equalsIgnoreCase(survey.getStatus()) && !isCreator && !isVerifiedAdmin) {
+        if (!"ACTIVE".equalsIgnoreCase(survey.getStatus()) && !isCreator && !verifiedAdmin) {
             throw new BusinessException(
                     "Bạn không có quyền xem khảo sát này.",
                     HttpStatus.FORBIDDEN,
                     "ACCESS_DENIED"
             );
         }
-        return ResponseEntity.ok(ApiResponse.ok(SurveyResponse.from(survey, isCreator || isVerifiedAdmin)));
+        return ResponseEntity.ok(ApiResponse.ok(SurveyResponse.from(survey, isCreator || verifiedAdmin)));
     }
 
     @PostMapping
     @Operation(summary = "Nhóm NCKH tạo khảo sát mới (Tự động báo giá và tạm giữ ngân sách ví)")
-    public ResponseEntity<ApiResponse<Survey>> createSurvey(
+    public ResponseEntity<ApiResponse<SurveyResponse>> createSurvey(
             @RequestParam Long creatorId,
             @Valid @RequestBody CreateSurveyRequest request,
             @AuthenticationPrincipal User currentUser
     ) {
         PrincipalAssertions.requireSameUser(currentUser, creatorId);
         Survey survey = surveyService.createSurvey(currentUser.getId(), request);
-        return ResponseEntity.ok(ApiResponse.ok(survey, "Tạo khảo sát thành công. Ngân sách đã được tạm giữ an toàn."));
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Tạo khảo sát thành công. Ngân sách đã được tạm giữ an toàn."
+        ));
+    }
+
+    private static boolean isVerifiedAdmin(User principal, HttpServletRequest httpRequest) {
+        return "ADMIN".equalsIgnoreCase(principal.getRole())
+                && Boolean.TRUE.equals(httpRequest.getAttribute(SessionAuthFilter.ATTR_MFA_VERIFIED));
     }
 
     @PostMapping("/{id}/submit")

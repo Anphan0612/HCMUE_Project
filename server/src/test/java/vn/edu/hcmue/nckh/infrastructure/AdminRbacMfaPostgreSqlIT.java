@@ -282,8 +282,40 @@ class AdminRbacMfaPostgreSqlIT {
         Cookie pendingSession = loginAdminStep1();
         Cookie xsrf = fetchCsrfCookie();
 
-        // MFA-pending admin cannot access admin governance routes
+        // MFA-pending admin can inspect /api/auth/me but gets 403 MFA_REQUIRED on admin AND non-admin routes
+        mvc.perform(get("/api/auth/me").cookie(pendingSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mfaVerified").value(false));
+
         mvc.perform(get("/api/admin/users").cookie(pendingSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
+        mvc.perform(post("/api/admin/mfa/recovery-codes/regenerate")
+                        .cookie(xsrf, pendingSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"123456\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
+        mvc.perform(get("/api/users/me/profile").cookie(pendingSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
+        mvc.perform(put("/api/users/me/profile")
+                        .cookie(xsrf, pendingSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fullName\":\"Hijacked\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
+        mvc.perform(get("/api/surveys").cookie(pendingSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
+        mvc.perform(get("/api/groups").cookie(pendingSession))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
 
@@ -294,10 +326,12 @@ class AdminRbacMfaPostgreSqlIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(1));
 
-        // Replaying the exact same TOTP step in a fresh pending session fails closed
+        // Pin last_used_time_step to the current DB step so replay test is deterministic across 30s boundaries
         Cookie secondPending = loginAdminStep1();
         long dbEpoch = jdbc.queryForObject("SELECT EXTRACT(EPOCH FROM clock_timestamp())::bigint", Long.class);
-        String sameStepTotp = totpCryptoService.computeTotpCode(enrolled.base32Secret(), Math.floorDiv(dbEpoch, 30L));
+        long currentStep = Math.floorDiv(dbEpoch, 30L);
+        jdbc.update("UPDATE admin_mfa_secrets SET last_used_time_step = ?", currentStep);
+        String sameStepTotp = totpCryptoService.computeTotpCode(enrolled.base32Secret(), currentStep);
         mvc.perform(post("/api/admin/mfa/verify")
                         .cookie(xsrf, secondPending)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -323,6 +357,21 @@ class AdminRbacMfaPostgreSqlIT {
                         .content("{\"code\":\"" + guaranteedWrongCode + "\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.errorCode").value("MFA_LOCKED"));
+
+        // After MFA lockout expires, next single typo resets counter to 1 instead of immediate re-lockout
+        jdbc.update("UPDATE admin_mfa_secrets SET locked_until = clock_timestamp() - interval '1 second'");
+        mvc.perform(post("/api/admin/mfa/verify")
+                        .cookie(xsrf, secondPending)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"" + guaranteedWrongCode + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_MFA_CODE"));
+        Integer mfaAttemptsAfterExpiry = jdbc.queryForObject(
+                "SELECT failed_attempts FROM admin_mfa_secrets",
+                Integer.class
+        );
+        assertThat(mfaAttemptsAfterExpiry).isEqualTo(1);
     }
 
     @Test
@@ -394,10 +443,11 @@ class AdminRbacMfaPostgreSqlIT {
         );
         assertThat(recoveryAuditCount).isEqualTo(1);
 
-        // Advance last_used_time_step back to simulate next 30s window, then regenerate recovery codes
-        jdbc.update("UPDATE admin_mfa_secrets SET last_used_time_step = last_used_time_step - 2");
+        // Pin last_used_time_step behind current DB step deterministically, then regenerate recovery codes
         long dbEpoch = jdbc.queryForObject("SELECT EXTRACT(EPOCH FROM clock_timestamp())::bigint", Long.class);
-        String freshTotp = totpCryptoService.computeTotpCode(enrolled.base32Secret(), Math.floorDiv(dbEpoch, 30L));
+        long currentStep = Math.floorDiv(dbEpoch, 30L);
+        jdbc.update("UPDATE admin_mfa_secrets SET last_used_time_step = ?", currentStep - 2);
+        String freshTotp = totpCryptoService.computeTotpCode(enrolled.base32Secret(), currentStep);
         MvcResult regenRes = mvc.perform(post("/api/admin/mfa/recovery-codes/regenerate")
                         .cookie(xsrf, enrolled.verifiedSession())
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -448,6 +498,40 @@ class AdminRbacMfaPostgreSqlIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("CANNOT_LOCK_SELF"));
 
+        // Admin cannot lock another ADMIN account
+        User secondAdmin = new User();
+        secondAdmin.setEmail("admin2-it@example.invalid");
+        secondAdmin.setFullName("Second Admin");
+        secondAdmin.setRole("ADMIN");
+        secondAdmin.setTrustLevel(2);
+        secondAdmin.setAccountStatus("ACTIVE");
+        secondAdmin.setProfileSelfDeclared(false);
+        secondAdmin = userRepository.saveAndFlush(secondAdmin);
+        mvc.perform(post("/api/admin/users/" + secondAdmin.getId() + "/lock")
+                        .cookie(xsrf, enrolled.verifiedSession())
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Should fail locking other admin\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CANNOT_LOCK_ADMIN"));
+
+        // Search LIKE wildcards (% and _) must be matched literally, not as SQL wildcards
+        User wildcardUser = new User();
+        wildcardUser.setEmail("wild-card@example.invalid");
+        wildcardUser.setFullName("Special %_ Name");
+        wildcardUser.setRole("STUDENT");
+        wildcardUser.setTrustLevel(1);
+        wildcardUser.setAccountStatus("ACTIVE");
+        wildcardUser.setProfileSelfDeclared(true);
+        userRepository.saveAndFlush(wildcardUser);
+
+        mvc.perform(get("/api/admin/users")
+                        .param("search", "%_")
+                        .cookie(enrolled.verifiedSession()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].email").value("wild-card@example.invalid"));
+
         // Admin locks student
         mvc.perform(post("/api/admin/users/" + target.getId() + "/lock")
                         .cookie(xsrf, enrolled.verifiedSession())
@@ -494,6 +578,13 @@ class AdminRbacMfaPostgreSqlIT {
         provisionAdmin();
         Cookie xsrf = fetchCsrfCookie();
 
+        // Missing CSRF token on admin login must be rejected
+        mvc.perform(post("/api/admin/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + ADMIN_EMAIL + "\",\"password\":\"" + ADMIN_PASSWORD + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+
         for (int i = 0; i < 4; i++) {
             mvc.perform(post("/api/admin/auth/login")
                             .cookie(xsrf)
@@ -521,6 +612,39 @@ class AdminRbacMfaPostgreSqlIT {
                         .content("{\"email\":\"" + ADMIN_EMAIL + "\",\"password\":\"" + ADMIN_PASSWORD + "\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.errorCode").value("ADMIN_LOGIN_RATE_LIMITED"));
+
+        // After lockout expires, a single typo resets failed_login_attempts to 1 (no immediate re-lockout)
+        jdbc.update("UPDATE admin_credentials SET login_locked_until = clock_timestamp() - interval '1 second'");
+        mvc.perform(post("/api/admin/auth/login")
+                        .cookie(xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + ADMIN_EMAIL + "\",\"password\":\"WrongPassword123!\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_ADMIN_CREDENTIALS"));
+        Integer loginAttemptsAfterExpiry = jdbc.queryForObject(
+                "SELECT failed_login_attempts FROM admin_credentials",
+                Integer.class
+        );
+        assertThat(loginAttemptsAfterExpiry).isEqualTo(1);
+
+        // Per-IP rate limit blocks further logins without flooding audit_logs
+        jdbc.update("DELETE FROM otp_rate_limit_events WHERE bucket_type = 'ADMIN_LOGIN_IP'");
+        for (int i = 0; i < 20; i++) {
+            jdbc.update(
+                    "INSERT INTO otp_rate_limit_events (bucket_type, bucket_key, created_at) VALUES ('ADMIN_LOGIN_IP', '127.0.0.1', clock_timestamp())"
+            );
+        }
+        Integer auditBeforeIpBlock = jdbc.queryForObject("SELECT COUNT(*) FROM audit_logs", Integer.class);
+        mvc.perform(post("/api/admin/auth/login")
+                        .cookie(xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + ADMIN_EMAIL + "\",\"password\":\"" + ADMIN_PASSWORD + "\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.errorCode").value("ADMIN_LOGIN_RATE_LIMITED"));
+        Integer auditAfterIpBlock = jdbc.queryForObject("SELECT COUNT(*) FROM audit_logs", Integer.class);
+        assertThat(auditAfterIpBlock).isEqualTo(auditBeforeIpBlock);
     }
 
     @Test
@@ -593,5 +717,37 @@ class AdminRbacMfaPostgreSqlIT {
         mvc.perform(get("/api/surveys/" + activeSurveyId).cookie(sessionB))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.secretCompletionCode").value("SECRET-CODE-XYZ"));
+
+        // GET /api/surveys must also redact secretCompletionCode for non-creators
+        mvc.perform(get("/api/surveys").cookie(sessionA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(activeSurveyId))
+                .andExpect(jsonPath("$.data[0].secretCompletionCode").doesNotExist());
+        mvc.perform(get("/api/surveys").cookie(sessionB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(activeSurveyId))
+                .andExpect(jsonPath("$.data[0].secretCompletionCode").value("SECRET-CODE-XYZ"));
+
+        // POST /api/surveys returns SurveyResponse DTO (creator sees secretCompletionCode)
+        jdbc.update(
+                "INSERT INTO wallets (user_id, available_balance, pending_balance, total_earned, updated_at) VALUES (?, 200000, 0, 0, CURRENT_TIMESTAMP)",
+                studentB.getId()
+        );
+        mvc.perform(post("/api/surveys?creatorId=" + studentB.getId())
+                        .cookie(xsrf, sessionB)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "DTO Check Survey",
+                                  "description": "Verify DTO response",
+                                  "externalFormUrl": "https://forms.example.invalid/dto",
+                                  "durationMinutes": 5,
+                                  "targetResponses": 10,
+                                  "secretCompletionCode": "DTO-SECRET-999"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.secretCompletionCode").value("DTO-SECRET-999"));
     }
 }

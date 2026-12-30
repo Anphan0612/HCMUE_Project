@@ -255,6 +255,21 @@ public class SessionService {
     }
 
     @Transactional
+    public IssuedSession rotateSession(
+            String priorRawToken,
+            User user,
+            String clientIp,
+            String userAgent,
+            boolean mfaVerified,
+            String revokeReason
+    ) {
+        if (priorRawToken != null && !priorRawToken.isBlank()) {
+            revokeByRawToken(priorRawToken, revokeReason);
+        }
+        return createSession(user, clientIp, userAgent, mfaVerified);
+    }
+
+    @Transactional
     public void revokeByRawToken(String rawToken, String reason) {
         if (rawToken == null || rawToken.isBlank()) {
             return;

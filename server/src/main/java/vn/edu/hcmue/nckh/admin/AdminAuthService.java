@@ -34,6 +34,7 @@ public class AdminAuthService {
     private final String dummyBcryptHash;
     private final int maxFailedAttempts;
     private final int lockoutMinutes;
+    private final int ipLoginLimit15m;
 
     public AdminAuthService(
             UserRepository userRepository,
@@ -42,7 +43,8 @@ public class AdminAuthService {
             AdminAttemptService adminAttemptService,
             AuditLogService auditLogService,
             @Value("${app.admin.login-max-failed-attempts:5}") int maxFailedAttempts,
-            @Value("${app.admin.login-lockout-minutes:15}") int lockoutMinutes
+            @Value("${app.admin.login-lockout-minutes:15}") int lockoutMinutes,
+            @Value("${app.admin.login-ip-limit-15m:20}") int ipLoginLimit15m
     ) {
         this.userRepository = userRepository;
         this.jdbcTemplate = jdbcTemplate;
@@ -52,12 +54,22 @@ public class AdminAuthService {
         this.dummyBcryptHash = passwordEncoder.encode("hcmue-dummy-timing-guard-not-a-credential");
         this.maxFailedAttempts = maxFailedAttempts;
         this.lockoutMinutes = lockoutMinutes;
+        this.ipLoginLimit15m = ipLoginLimit15m;
     }
 
     @Transactional
     public User authenticate(String rawEmail, String rawPassword, String clientIp) {
         String normalizedEmail = rawEmail == null ? "" : rawEmail.trim().toLowerCase(Locale.ROOT);
         String password = rawPassword == null ? "" : rawPassword;
+
+        if (!adminAttemptService.checkAndRecordAdminLoginIpRateLimit(clientIp, ipLoginLimit15m)) {
+            passwordEncoder.matches(password, dummyBcryptHash);
+            throw new BusinessException(
+                    "Quá nhiều lần đăng nhập quản trị từ địa chỉ IP này. Vui lòng thử lại sau.",
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "ADMIN_LOGIN_RATE_LIMITED"
+            );
+        }
 
         Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
         if (userOpt.isEmpty() || !"ADMIN".equalsIgnoreCase(userOpt.get().getRole())) {
@@ -98,6 +110,7 @@ public class AdminAuthService {
 
         CredentialRow cred = creds.getFirst();
         if (cred.loginLocked()) {
+            passwordEncoder.matches(password, dummyBcryptHash);
             auditLogService.recordDetached("ADMIN_LOGIN_FAILED", admin.getId(), admin.getId(), "rate_limited", clientIp, null);
             throw new BusinessException(
                     "Tài khoản quản trị tạm thời bị giới hạn đăng nhập do nhập sai nhiều lần. Vui lòng thử lại sau.",

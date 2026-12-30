@@ -54,14 +54,14 @@ public class AdminAuthController {
         String clientIp = clientIpResolver.resolve(httpRequest);
         User admin = adminAuthService.authenticate(request.email(), request.password(), clientIp);
 
-        authCookieHelper.extractSessionToken(httpRequest)
-                .ifPresent(prior -> sessionService.revokeByRawToken(prior, SessionService.REVOKE_REASON_ROTATED_ON_LOGIN));
-
-        SessionService.IssuedSession issued = sessionService.createSession(
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        SessionService.IssuedSession issued = sessionService.rotateSession(
+                priorRawToken,
                 admin,
                 clientIp,
                 httpRequest.getHeader("User-Agent"),
-                false
+                false,
+                SessionService.REVOKE_REASON_ROTATED_ON_LOGIN
         );
         authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 

@@ -59,16 +59,21 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     setErrorMessage(null);
     setInfoMessage(null);
     setCode('');
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     if (sessionUser?.role === 'ADMIN' && !sessionUser.mfaVerified) {
-      if (sessionUser.mfaEnrolled) {
-        setStep('verify');
-      } else {
-        setStep('setup');
-      }
-    } else if (step !== 'recovery-display') {
+      setStep(sessionUser.mfaEnrolled ? 'verify' : 'setup');
+    } else if (!sessionUser || sessionUser.role !== 'ADMIN') {
+      setSetupData(null);
+      setRecoveryCodes([]);
+      setPendingReadyUser(null);
+      setStep('login');
+    } else if (recoveryCodes.length === 0) {
       setStep('login');
     }
-  }, [isOpen, sessionUser?.role, sessionUser?.mfaVerified, sessionUser?.mfaEnrolled]);
+  }, [isOpen, sessionUser?.role, sessionUser?.mfaVerified, sessionUser?.mfaEnrolled, recoveryCodes.length]);
 
   const handleClose = () => {
     setPassword('');
@@ -76,6 +81,9 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     setSetupData(null);
     setRecoveryCodes([]);
     setPendingReadyUser(null);
+    setStep('login');
+    setErrorMessage(null);
+    setInfoMessage(null);
     onClose();
   };
 
@@ -84,6 +92,9 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     setBusy(true);
     setErrorMessage(null);
     setInfoMessage(null);
+    setSetupData(null);
+    setRecoveryCodes([]);
+    setPendingReadyUser(null);
     try {
       const { data, message } = await adminPasswordLogin(email, password);
       setPassword('');
@@ -347,6 +358,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               onClick={() => {
                 setCode('');
                 setErrorMessage(null);
+                setInfoMessage(null);
                 setStep('recovery');
               }}
               className="w-full text-xs font-medium text-slate-600 hover:text-indigo-900 underline"
@@ -387,6 +399,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               onClick={() => {
                 setCode('');
                 setErrorMessage(null);
+                setInfoMessage(null);
                 setStep('verify');
               }}
               className="w-full text-xs font-medium text-slate-600 hover:text-indigo-900 underline"
@@ -417,6 +430,9 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 const user = pendingReadyUser;
                 setRecoveryCodes([]);
                 setPendingReadyUser(null);
+                setStep('login');
+                setErrorMessage(null);
+                setInfoMessage(null);
                 if (user) {
                   onAdminReady(user);
                 } else {

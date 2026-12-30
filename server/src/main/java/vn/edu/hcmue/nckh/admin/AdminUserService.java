@@ -24,6 +24,7 @@ import java.util.Locale;
 public class AdminUserService {
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_SEARCH_LENGTH = 200;
 
     private final JdbcTemplate jdbcTemplate;
     private final UserService userService;
@@ -55,7 +56,11 @@ public class AdminUserService {
         List<Object> params = new ArrayList<>();
 
         if (search != null && !search.isBlank()) {
-            String escaped = escapeLike(search.trim().toLowerCase(Locale.ROOT));
+            String trimmedSearch = search.trim();
+            if (trimmedSearch.length() > MAX_SEARCH_LENGTH) {
+                trimmedSearch = trimmedSearch.substring(0, MAX_SEARCH_LENGTH);
+            }
+            String escaped = escapeLike(trimmedSearch.toLowerCase(Locale.ROOT));
             String pattern = "%" + escaped + "%";
             where.append(" AND (LOWER(email) LIKE ? ESCAPE '\\' OR LOWER(full_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(mssv, '')) LIKE ? ESCAPE '\\')");
             params.add(pattern);

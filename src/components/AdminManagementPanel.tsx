@@ -15,7 +15,7 @@ interface AdminManagementPanelProps {
   isOpen: boolean;
   onClose: () => void;
   sessionUser: AuthSessionUser | null;
-  onMfaOrSessionLost: () => void;
+  onMfaOrSessionLost: (reason: 'session-expired' | 'mfa-required') => void;
 }
 
 type Tab = 'users' | 'audit' | 'recovery';
@@ -52,9 +52,14 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
       if (err instanceof AuthApiError) {
-        if (err.status === 401 || err.errorCode === 'MFA_REQUIRED') {
+        if (err.status === 401 && (err.errorCode === 'UNAUTHORIZED' || err.errorCode === 'ACCOUNT_LOCKED')) {
           setNewRecoveryCodes([]);
-          onMfaOrSessionLost();
+          onMfaOrSessionLost('session-expired');
+          return;
+        }
+        if (err.errorCode === 'MFA_REQUIRED') {
+          setNewRecoveryCodes([]);
+          onMfaOrSessionLost('mfa-required');
           return;
         }
         setErrorMessage(err.message);
@@ -64,6 +69,13 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     },
     [onMfaOrSessionLost]
   );
+
+  const handleTabChange = (nextTab: Tab) => {
+    setNewRecoveryCodes([]);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setTab(nextTab);
+  };
 
   const loadUsers = useCallback(async (query = '') => {
     setLoading(true);
@@ -180,7 +192,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       <div className="border-b border-slate-200 bg-slate-50 px-5 py-2 flex items-center gap-2">
         <button
           type="button"
-          onClick={() => setTab('users')}
+          onClick={() => handleTabChange('users')}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
             tab === 'users' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
@@ -190,7 +202,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setTab('audit')}
+          onClick={() => handleTabChange('audit')}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
             tab === 'audit' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
@@ -200,7 +212,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setTab('recovery')}
+          onClick={() => handleTabChange('recovery')}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
             tab === 'recovery' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
@@ -284,6 +296,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                           <div className="flex items-center gap-2">
                             <input
                               type="text"
+                              maxLength={500}
                               placeholder="Lý do (≥3 ký tự)"
                               value={reasonByUser[u.id] || ''}
                               onChange={(e) =>

@@ -66,6 +66,15 @@ public class AdminBootstrapRunner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         boolean hasEmail = !bootstrapEmail.isEmpty();
         boolean hasPassword = !bootstrapPassword.isEmpty();
+        boolean hasExistingAdmins = hasExistingAdminSecurityRows();
+
+        if (environment.acceptsProfiles(Profiles.of("staging", "prod"))
+                && (hasEmail || hasPassword || hasExistingAdmins)
+                && (mfaEncryptionKey.isBlank() || mfaRecoveryHmacSecret.isBlank())) {
+            throw new IllegalStateException(
+                    "APP_MFA_ENCRYPTION_KEY and APP_MFA_RECOVERY_HMAC_SECRET must be set when ADMIN accounts are provisioned or present in staging/prod"
+            );
+        }
         if (!hasEmail && !hasPassword) {
             return;
         }
@@ -74,15 +83,9 @@ public class AdminBootstrapRunner implements ApplicationRunner {
                     "Both APP_ADMIN_BOOTSTRAP_EMAIL and APP_ADMIN_BOOTSTRAP_PASSWORD must be configured together"
             );
         }
-        if (environment.acceptsProfiles(Profiles.of("staging", "prod"))
-                && (mfaEncryptionKey.isBlank() || mfaRecoveryHmacSecret.isBlank())) {
+        if (bootstrapPassword.isBlank() || bootstrapPassword.length() < MIN_PASSWORD_LENGTH) {
             throw new IllegalStateException(
-                    "APP_MFA_ENCRYPTION_KEY and APP_MFA_RECOVERY_HMAC_SECRET must be set when provisioning ADMIN in staging/prod"
-            );
-        }
-        if (bootstrapPassword.length() < MIN_PASSWORD_LENGTH) {
-            throw new IllegalStateException(
-                    "APP_ADMIN_BOOTSTRAP_PASSWORD must be at least " + MIN_PASSWORD_LENGTH + " characters"
+                    "APP_ADMIN_BOOTSTRAP_PASSWORD must be at least " + MIN_PASSWORD_LENGTH + " non-whitespace characters"
             );
         }
 
@@ -127,5 +130,13 @@ public class AdminBootstrapRunner implements ApplicationRunner {
             );
             log.info("Provisioned bootstrap ADMIN account (id={})", adminUser.getId());
         }
+    }
+
+    private boolean hasExistingAdminSecurityRows() {
+        Boolean exists = jdbcTemplate.queryForObject(
+                "SELECT (EXISTS (SELECT 1 FROM admin_credentials) OR EXISTS (SELECT 1 FROM admin_mfa_secrets))",
+                Boolean.class
+        );
+        return Boolean.TRUE.equals(exists);
     }
 }

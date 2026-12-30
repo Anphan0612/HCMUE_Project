@@ -57,6 +57,7 @@ app:
   admin:
     login-max-failed-attempts: ${APP_ADMIN_LOGIN_MAX_FAILED_ATTEMPTS:5}
     login-lockout-minutes: ${APP_ADMIN_LOGIN_LOCKOUT_MINUTES:15}
+    login-ip-limit-15m: ${APP_ADMIN_LOGIN_IP_LIMIT_15M:20}
     bootstrap:
       email: ${APP_ADMIN_BOOTSTRAP_EMAIL:}
       password: ${APP_ADMIN_BOOTSTRAP_PASSWORD:}

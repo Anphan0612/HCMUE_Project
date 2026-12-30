@@ -254,7 +254,10 @@ export default function App() {
         isOpen={isAdminPanelOpen}
         onClose={() => setIsAdminPanelOpen(false)}
         sessionUser={sessionUser}
-        onMfaOrSessionLost={() => {
+        onMfaOrSessionLost={(reason) => {
+          if (reason === 'session-expired') {
+            setSessionUser(null);
+          }
           setIsAdminPanelOpen(false);
           setIsAdminAuthModalOpen(true);
         }}

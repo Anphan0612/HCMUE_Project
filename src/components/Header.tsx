@@ -139,7 +139,9 @@ export const Header: React.FC<HeaderProps> = ({
                   <>
                     <UserCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
                     <span className="hidden md:inline max-w-36 truncate">{sessionUser.email}</span>
-                    <span className="md:hidden">Phiên SV</span>
+                    <span className="md:hidden">
+                      {sessionUser.role === 'ADMIN' ? 'Phiên Admin' : 'Phiên SV'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -151,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {sessionUser && onOpenProfileModal && (
+            {sessionUser && sessionUser.role !== 'ADMIN' && onOpenProfileModal && (
               <button
                 type="button"
                 onClick={onOpenProfileModal}
@@ -281,7 +283,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </>
                   )}
                 </button>
-                {sessionUser && onOpenProfileModal && (
+                {sessionUser && sessionUser.role !== 'ADMIN' && onOpenProfileModal && (
                   <button
                     type="button"
                     onClick={() => {

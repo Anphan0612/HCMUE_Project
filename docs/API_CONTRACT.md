@@ -31,9 +31,9 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 | `POST /api/groups` | Cookie `HCMUE_SESSION` + `X-XSRF-TOKEN` + JSON `UpsertResearchGroupRequest` | *(S2-03)* Tạo nhóm nghiên cứu (`201 Created`) với `owner_user_id` lấy tuyệt đối từ principal (bỏ qua mọi `ownerUserId` từ client). | `user/ResearchGroupController.java`, `user/ResearchGroupService.java` |
 | `PUT /api/groups/{id}` | Path `id` + Cookie `HCMUE_SESSION` + `X-XSRF-TOKEN` + JSON `UpsertResearchGroupRequest` | *(S2-03)* Cập nhật nhóm nghiên cứu; chỉ chủ sở hữu mới được phép (`403 ACCESS_DENIED` nếu người khác gọi). | `user/ResearchGroupController.java`, `user/ResearchGroupService.java` |
 | `DELETE /api/groups/{id}` | Path `id` + Cookie `HCMUE_SESSION` + `X-XSRF-TOKEN` | *(S2-03)* Xóa nhóm nghiên cứu; chỉ chủ sở hữu mới được phép (`403 ACCESS_DENIED`), trả `{ deleted: true, id }`. | `user/ResearchGroupController.java`, `user/ResearchGroupService.java` |
-| `GET /api/surveys` | Cookie `HCMUE_SESSION` | *(S2-02)* Yêu cầu đăng nhập (`401` nếu chưa xác thực). Danh sách entity có status `ACTIVE`; chưa lọc/phân trang đầy đủ (chờ S3-05). | `survey/SurveyController.java`, `survey/SurveyService.java` |
-| `GET /api/surveys/{id}` | Path `id` + Cookie `HCMUE_SESSION` | *(S2-02)* Yêu cầu đăng nhập (`401` nếu chưa xác thực). Entity vẫn còn getter `secretCompletionCode` (sẽ thay bằng DTO sạch ở S3-03). | `survey/SurveyController.java`, `survey/Survey.java` |
-| `POST /api/surveys` | Query `creatorId`, JSON `CreateSurveyRequest` + `X-XSRF-TOKEN` | *(S2-02)* Yêu cầu đăng nhập và `creatorId` khớp principal (`403 ACCESS_DENIED` nếu giả mạo). Giá hardcode, giữ ngân sách ngay, tự `ACTIVE` (chờ S3-03/04). | `survey/SurveyController.java`, `survey/SurveyService.java` |
+| `GET /api/surveys` | Cookie `HCMUE_SESSION` | *(S2-02 + S2-04)* Yêu cầu phiên đã xác thực đầy đủ (`STUDENT`/`LECTURER`/`ADMIN`, loại trừ `ROLE_ADMIN_MFA_PENDING`). Trả `List<SurveyResponse>` các khảo sát `ACTIVE`, **ẩn `secretCompletionCode`** với người không phải tác giả hoặc `ADMIN` đã qua MFA. | `survey/SurveyController.java`, `survey/dto/SurveyResponse.java` |
+| `GET /api/surveys/{id}` | Path `id` + Cookie `HCMUE_SESSION` | *(S2-02 + S2-04)* Yêu cầu phiên đã xác thực đầy đủ. Trả `SurveyResponse` (ẩn `secretCompletionCode` với người không phải tác giả/`ADMIN` đã qua MFA); khảo sát không `ACTIVE` chỉ hiển thị cho tác giả hoặc `ADMIN` đã qua MFA (`403 ACCESS_DENIED`). | `survey/SurveyController.java`, `survey/dto/SurveyResponse.java` |
+| `POST /api/surveys` | Query `creatorId`, JSON `CreateSurveyRequest` + `X-XSRF-TOKEN` | *(S2-02 + S2-04)* Yêu cầu đăng nhập và `creatorId` khớp principal (`403 ACCESS_DENIED` nếu giả mạo). Trả `SurveyResponse` DTO của tác giả. Giá hardcode, giữ ngân sách ngay, tự `ACTIVE` (chờ S3-03/04). | `survey/SurveyController.java`, `survey/SurveyService.java` |
 | `POST /api/surveys/{id}/submit` | Query `studentId`, `completionCode`, `durationSeconds` + `X-XSRF-TOKEN` | *(S2-02)* Yêu cầu đăng nhập và `studentId` khớp principal (`403 ACCESS_DENIED` nếu giả mạo). Nghiệm thu nộp mã đầy đủ chờ S4-02. | `survey/SurveyController.java`, `survey/SurveyService.java` |
 | `GET /api/wallet/{userId}` | Path `userId` + Cookie `HCMUE_SESSION` | *(S2-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED` nếu truy cập ví người khác). Lấy/tạo ví và trả lịch sử giao dịch. | `wallet/WalletController.java`, `wallet/WalletService.java` |
 | `POST /api/wallet/{userId}/topup` | Query `amount`; `referenceCode`, `description` + `X-XSRF-TOKEN` | *(S2-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED`). **Mô phỏng:** cộng số dư và ghi transaction (chờ S3-02/S6-04). | `wallet/WalletController.java`, `wallet/WalletService.java` |
@@ -70,7 +70,7 @@ Hai handler `submit` và `withdraw` vẫn còn đảo thứ tự `(data, message
 ### Các response không được diễn giải là chứng thực/an toàn
 
 - *(S2-03)* Verify và me trả `AuthResponse` (`userId`, `email`, `fullName`, `mssv`, `batch`, `academicYear`, `facultyName`, `role`, `trustLevel`, `trustLevelDescription`, `majorName`, `advisorName`, `profileSelfDeclared`) với `token: null`; `StudentEmailParser` cũ đã được gỡ bỏ hoàn toàn — mọi thông tin học thuật đều do sinh viên tự khai qua `/api/users/me/profile` và **không chứng minh tình trạng đang học hay ngành học chính thức từ HCMUE**.
-- Survey trả entity trực tiếp, bao gồm getter của `secretCompletionCode`; không dùng response này làm DTO công khai. Cần response DTO loại secret và kiểm quyền trước khi tích hợp thật.
+- *(S2-04)* Toàn bộ `GET /api/surveys`, `GET /api/surveys/{id}`, `POST /api/surveys` trả `SurveyResponse` DTO và ẩn `secretCompletionCode` với mọi người dùng không phải tác giả hoặc `ADMIN` đã qua MFA (`Survey.secretCompletionCode` cũng gắn `@JsonIgnore`).
 - Wallet GET trả `walletId`, `userId`, `availableBalance`, `pendingBalance`, `totalEarned`, `recentTransactions` theo `wallet/dto/WalletResponse.java`; topup trả entity Wallet. Tên trường không chứng minh ledger bất biến hoặc settlement cân bằng.
 - `ApiResponse.error(message, errorCode)` là envelope lỗi; chưa có xác minh rằng mọi lỗi security/validation/runtime đều đồng nhất. Không coi ví dụ 200 là bảo đảm nhận thư, được kiểm duyệt hay thanh toán thành công.
 
@@ -86,21 +86,22 @@ Hai handler `submit` và `withdraw` vẫn còn đảo thứ tự `(data, message
 
 Mọi thay đổi method/path, DTO, status hoặc protocol sau khi chốt phải có code/test và kế hoạch tương thích riêng. ADR này không phê duyệt hoãn P1; việc hoãn vẫn cần chủ dự án chấp thuận. Phạm vi hạ tầng và bằng chứng kiểm thử được ghi riêng trong [runbook](ENVIRONMENTS.md).
 
-## 4. Hợp đồng RBAC, Admin MFA/TOTP & Audit (S2-04)
+## 5. Hợp đồng RBAC, Admin MFA/TOTP & Audit (S2-04)
 
 | Method & Path | Quyền yêu cầu | Mô tả |
 |---|---|---|
-| `POST /api/admin/auth/login` | Public (CSRF bắt buộc) | Đăng nhập admin bằng email/mật khẩu (provision từ env server `APP_ADMIN_BOOTSTRAP_*`); phát phiên `ROLE_ADMIN_MFA_PENDING` (`mfa_verified_at = NULL`). Chặn brute-force `5/15m` (`429 ADMIN_LOGIN_RATE_LIMITED`). |
-| `POST /api/admin/mfa/setup` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Khởi tạo secret TOTP Base32 160-bit (lưu AES-256-GCM). Chặn `409 MFA_ALREADY_ENROLLED` nếu đã bật. |
-| `POST /api/admin/mfa/confirm` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác nhận mã TOTP lần đầu, phát **8 mã khôi phục một lần** (lưu HMAC-SHA256), xoay phiên sang `ROLE_ADMIN` (`ROTATED_ON_MFA`). |
-| `POST /api/admin/mfa/verify` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác minh mã TOTP RFC 6238 (±1 bước 30s), chống replay trong cùng bước (`401 MFA_CODE_REPLAYED`), xoay phiên sang `ROLE_ADMIN`. |
-| `POST /api/admin/mfa/recover` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Tiêu thụ nguyên tử 1 mã khôi phục dùng một lần (`401 INVALID_RECOVERY_CODE`), ghi `ADMIN_MFA_RECOVERY_USED`, xoay phiên sang `ROLE_ADMIN`. |
+| `POST /api/admin/auth/login` | Public (CSRF bắt buộc) | Đăng nhập admin bằng email/mật khẩu (provision từ env server `APP_ADMIN_BOOTSTRAP_*`); phát phiên `ROLE_ADMIN_MFA_PENDING` (`mfa_verified_at = NULL`). Chặn brute-force theo tài khoản (`5/15m`) và theo IP (`20/15m`, không ghi spam vào `audit_logs`) -> `429 ADMIN_LOGIN_RATE_LIMITED`. Bộ đếm tự reset về `1` sau khi hết hạn khóa 15 phút. |
+| `POST /api/admin/mfa/setup` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Khởi tạo secret TOTP Base32 160-bit (lưu AES-256-GCM gắn AAD `userId`). Chặn `409 MFA_ALREADY_ENROLLED` nếu đã bật. |
+| `POST /api/admin/mfa/confirm` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác nhận mã TOTP lần đầu, phát **8 mã khôi phục một lần** (lưu HMAC-SHA256) và xoay phiên nguyên tử trong cùng transaction sang `ROLE_ADMIN` (`ROTATED_ON_MFA`). |
+| `POST /api/admin/mfa/verify` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Xác minh mã TOTP RFC 6238 (±1 bước 30s), chống replay trong cùng bước (`401 MFA_CODE_REPLAYED`), xoay phiên nguyên tử sang `ROLE_ADMIN`. |
+| `POST /api/admin/mfa/recover` | `ROLE_ADMIN_MFA_PENDING` / `ROLE_ADMIN` | Tiêu thụ nguyên tử 1 mã khôi phục dùng một lần (`401 INVALID_RECOVERY_CODE`), ghi `ADMIN_MFA_RECOVERY_USED`, xoay phiên nguyên tử sang `ROLE_ADMIN` (rollback mã nếu gặp khóa MFA đồng thời). |
 | `POST /api/admin/mfa/recovery-codes/regenerate` | `ROLE_ADMIN` (đã qua MFA) | Xác minh TOTP mới, vô hiệu toàn bộ mã khôi phục cũ và phát 8 mã mới. |
-| `GET /api/admin/users` | `ROLE_ADMIN` (đã qua MFA) | Danh sách người dùng phân trang (`size <= 100`), trả `AdminUserSummaryResponse`. |
+| `GET /api/admin/users` | `ROLE_ADMIN` (đã qua MFA) | Danh sách người dùng phân trang (`size <= 100`, `search` tối đa 200 ký tự, escape LIKE wildcard `% _ \`), trả `AdminUserSummaryResponse`. |
 | `POST /api/admin/users/{userId}/lock` | `ROLE_ADMIN` (đã qua MFA) | Khóa tài khoản (`reason` 3..500 ký tự), thu hồi toàn bộ `auth_sessions` tức thì, ghi `ACCOUNT_LOCKED`. Chặn tự khóa (`400 CANNOT_LOCK_SELF`) và khóa admin khác (`403 CANNOT_LOCK_ADMIN`). |
 | `POST /api/admin/users/{userId}/unlock` | `ROLE_ADMIN` (đã qua MFA) | Mở khóa tài khoản (`reason` 3..500 ký tự) và ghi `ACCOUNT_UNLOCKED`. |
 | `GET /api/admin/audit-logs` | `ROLE_ADMIN` (đã qua MFA) | Xem nhật ký kiểm toán bảo mật bất biến (phân trang `size <= 100`, lọc `targetUserId`/`action`). |
 
 - Tài khoản `ADMIN` bị chặn ở `/api/auth/verify-otp` (`403 ADMIN_LOGIN_REQUIRED`) để không thể bỏ qua MFA.
-- Phiên `ROLE_ADMIN_MFA_PENDING` gọi các API `/api/admin/**` khác nhận `403 MFA_REQUIRED`; sinh viên nhận `403 ACCESS_DENIED`.
-- `GET /api/surveys/{id}` chỉ cho phép xem khảo sát không `ACTIVE` bởi chính `creator` hoặc `ADMIN` đã qua MFA (`403 ACCESS_DENIED`).
+- Phiên `ROLE_ADMIN_MFA_PENDING` **chỉ** được phép gọi `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/auth/csrf`, và `/api/admin/mfa/{setup,confirm,verify,recover}`; mọi route nghiệp vụ và quản trị khác trả `403 MFA_REQUIRED`. Sinh viên gọi `/api/admin/**` nhận `403 ACCESS_DENIED`.
+- **Vận hành bắt buộc khi cấp phát admin mới:** hoàn tất đăng ký MFA/TOTP lần đầu ngay sau khi bootstrap (không để trống `enrolled_at`), và luôn cấu hình riêng `APP_MFA_ENCRYPTION_KEY` + `APP_MFA_RECOVERY_HMAC_SECRET` trên `staging`/`prod`.
+- `GET /api/surveys`, `GET /api/surveys/{id}` trả `SurveyResponse` (ẩn `secretCompletionCode` với non-creator/non-verified-admin); khảo sát không `ACTIVE` chỉ hiển thị cho tác giả hoặc `ADMIN` đã qua MFA (`403 ACCESS_DENIED`).

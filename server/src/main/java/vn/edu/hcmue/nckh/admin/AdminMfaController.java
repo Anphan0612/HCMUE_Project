@@ -32,18 +32,15 @@ import java.util.Map;
 public class AdminMfaController {
 
     private final AdminMfaService adminMfaService;
-    private final SessionService sessionService;
     private final AuthCookieHelper authCookieHelper;
     private final ClientIpResolver clientIpResolver;
 
     public AdminMfaController(
             AdminMfaService adminMfaService,
-            SessionService sessionService,
             AuthCookieHelper authCookieHelper,
             ClientIpResolver clientIpResolver
     ) {
         this.adminMfaService = adminMfaService;
-        this.sessionService = sessionService;
         this.authCookieHelper = authCookieHelper;
         this.clientIpResolver = clientIpResolver;
     }
@@ -67,11 +64,18 @@ public class AdminMfaController {
             HttpServletResponse httpResponse
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
-        List<String> recoveryCodes = adminMfaService.confirmEnrollment(currentUser, request.code(), clientIp);
-        rotateToMfaVerifiedSession(currentUser, clientIp, httpRequest, httpResponse);
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        AdminMfaService.EnrollmentResult result = adminMfaService.confirmEnrollment(
+                currentUser,
+                request.code(),
+                priorRawToken,
+                clientIp,
+                httpRequest.getHeader("User-Agent")
+        );
+        authCookieHelper.addSessionCookie(httpResponse, result.session().rawToken());
         AuthResponse userDto = AuthController.toAuthResponse(currentUser, true, true);
         return ResponseEntity.ok(ApiResponse.ok(
-                new AdminMfaConfirmResponse(userDto, recoveryCodes),
+                new AdminMfaConfirmResponse(userDto, result.recoveryCodes()),
                 "Đã kích hoạt MFA/TOTP thành công. Vui lòng lưu lại 8 mã khôi phục (chỉ hiển thị một lần)."
         ));
     }
@@ -85,8 +89,15 @@ public class AdminMfaController {
             HttpServletResponse httpResponse
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
-        adminMfaService.verifyTotp(currentUser, request.code(), clientIp);
-        rotateToMfaVerifiedSession(currentUser, clientIp, httpRequest, httpResponse);
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        SessionService.IssuedSession issued = adminMfaService.verifyTotp(
+                currentUser,
+                request.code(),
+                priorRawToken,
+                clientIp,
+                httpRequest.getHeader("User-Agent")
+        );
+        authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
         return ResponseEntity.ok(ApiResponse.ok(
                 AuthController.toAuthResponse(currentUser, true, true),
                 "Xác thực MFA thành công."
@@ -102,10 +113,17 @@ public class AdminMfaController {
             HttpServletResponse httpResponse
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
-        int remaining = adminMfaService.consumeRecoveryCode(currentUser, request.code(), clientIp);
-        rotateToMfaVerifiedSession(currentUser, clientIp, httpRequest, httpResponse);
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        AdminMfaService.RecoveryResult result = adminMfaService.consumeRecoveryCode(
+                currentUser,
+                request.code(),
+                priorRawToken,
+                clientIp,
+                httpRequest.getHeader("User-Agent")
+        );
+        authCookieHelper.addSessionCookie(httpResponse, result.session().rawToken());
         return ResponseEntity.ok(ApiResponse.ok(
-                new AdminMfaRecoverResponse(AuthController.toAuthResponse(currentUser, true, true), remaining),
+                new AdminMfaRecoverResponse(AuthController.toAuthResponse(currentUser, true, true), result.remainingRecoveryCodes()),
                 "Đã xác thực bằng mã khôi phục."
         ));
     }
@@ -126,22 +144,5 @@ public class AdminMfaController {
                 Map.of("recoveryCodes", codes),
                 "Đã tạo bộ 8 mã khôi phục mới. Toàn bộ mã cũ đã bị vô hiệu hóa."
         ));
-    }
-
-    private void rotateToMfaVerifiedSession(
-            User admin,
-            String clientIp,
-            HttpServletRequest httpRequest,
-            HttpServletResponse httpResponse
-    ) {
-        authCookieHelper.extractSessionToken(httpRequest)
-                .ifPresent(prior -> sessionService.revokeByRawToken(prior, SessionService.REVOKE_REASON_ROTATED_ON_MFA));
-        SessionService.IssuedSession issued = sessionService.createSession(
-                admin,
-                clientIp,
-                httpRequest.getHeader("User-Agent"),
-                true
-        );
-        authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
     }
 }
