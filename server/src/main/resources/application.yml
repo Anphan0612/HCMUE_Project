@@ -47,6 +47,21 @@ app:
     from: ${APP_MAIL_FROM:no-reply@hcmue-nckh.invalid}
     allowlist-enabled: ${APP_MAIL_ALLOWLIST_ENABLED:false}
     recipient-allowlist: ${APP_MAIL_ALLOWLIST:}
+  mfa:
+    issuer: ${APP_MFA_ISSUER:HCMUE-NCKH}
+    encryption-key: ${APP_MFA_ENCRYPTION_KEY:}
+    recovery-hmac-secret: ${APP_MFA_RECOVERY_HMAC_SECRET:}
+    require-dedicated-keys: ${APP_MFA_REQUIRE_DEDICATED_KEYS:false}
+    max-failed-attempts: ${APP_MFA_MAX_FAILED_ATTEMPTS:5}
+    lockout-minutes: ${APP_MFA_LOCKOUT_MINUTES:15}
+  admin:
+    login-max-failed-attempts: ${APP_ADMIN_LOGIN_MAX_FAILED_ATTEMPTS:5}
+    login-lockout-minutes: ${APP_ADMIN_LOGIN_LOCKOUT_MINUTES:15}
+    login-ip-limit-15m: ${APP_ADMIN_LOGIN_IP_LIMIT_15M:20}
+    bootstrap:
+      email: ${APP_ADMIN_BOOTSTRAP_EMAIL:}
+      password: ${APP_ADMIN_BOOTSTRAP_PASSWORD:}
+      full-name: ${APP_ADMIN_BOOTSTRAP_NAME:Quản trị viên hệ thống}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
 

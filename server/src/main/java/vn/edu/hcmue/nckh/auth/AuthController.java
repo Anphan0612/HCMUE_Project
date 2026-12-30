@@ -10,16 +10,19 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.hcmue.nckh.admin.AdminMfaService;
 import vn.edu.hcmue.nckh.auth.dto.AuthResponse;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpRequest;
 import vn.edu.hcmue.nckh.auth.dto.SendOtpResponse;
 import vn.edu.hcmue.nckh.auth.dto.VerifyOtpRequest;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserService;
 
 import java.util.Map;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -28,25 +31,30 @@ public class AuthController {
 
     private static final String VERIFIED_MAILBOX_DESCRIPTION =
             "Đã xác thực quyền truy cập hộp thư @student.hcmue.edu.vn";
+    private static final String ADMIN_TRUST_DESCRIPTION =
+            "Tài khoản quản trị viên hệ thống (bắt buộc MFA/TOTP)";
 
     private final OtpService otpService;
     private final UserService userService;
     private final SessionService sessionService;
     private final AuthCookieHelper authCookieHelper;
     private final ClientIpResolver clientIpResolver;
+    private final AdminMfaService adminMfaService;
 
     public AuthController(
             OtpService otpService,
             UserService userService,
             SessionService sessionService,
             AuthCookieHelper authCookieHelper,
-            ClientIpResolver clientIpResolver
+            ClientIpResolver clientIpResolver,
+            AdminMfaService adminMfaService
     ) {
         this.otpService = otpService;
         this.userService = userService;
         this.sessionService = sessionService;
         this.authCookieHelper = authCookieHelper;
         this.clientIpResolver = clientIpResolver;
+        this.adminMfaService = adminMfaService;
     }
 
     @GetMapping("/csrf")
@@ -94,7 +102,17 @@ public class AuthController {
     ) {
         String clientIp = clientIpResolver.resolve(httpRequest);
         String normalizedEmail = otpService.verifyOtp(request.email(), request.otpCode(), clientIp);
-        User user = userService.getOrCreateStudentUser(normalizedEmail, request.fullName());
+
+        Optional<User> existingOpt = userService.findByEmail(normalizedEmail);
+        if (existingOpt.isPresent() && "ADMIN".equalsIgnoreCase(existingOpt.get().getRole())) {
+            throw new BusinessException(
+                    "Tài khoản quản trị viên phải đăng nhập qua cổng quản trị và xác thực MFA/TOTP.",
+                    HttpStatus.FORBIDDEN,
+                    "ADMIN_LOGIN_REQUIRED"
+            );
+        }
+
+        User user = existingOpt.orElseGet(() -> userService.getOrCreateStudentUser(normalizedEmail, request.fullName()));
 
         if (!user.isAccountActive()) {
             authCookieHelper.clearSessionCookie(httpResponse);
@@ -105,18 +123,19 @@ public class AuthController {
             );
         }
 
-        // Session fixation defense: revoke any pre-existing session cookie before issuing a new one
-        authCookieHelper.extractSessionToken(httpRequest)
-                .ifPresent(prior -> sessionService.revokeByRawToken(prior, SessionService.REVOKE_REASON_ROTATED_ON_LOGIN));
-
-        SessionService.IssuedSession issued = sessionService.createSession(
+        // Session fixation defense: atomically revoke any pre-existing session cookie and issue a new one
+        String priorRawToken = authCookieHelper.extractSessionToken(httpRequest).orElse(null);
+        SessionService.IssuedSession issued = sessionService.rotateSession(
+                priorRawToken,
                 user,
                 clientIp,
-                httpRequest.getHeader("User-Agent")
+                httpRequest.getHeader("User-Agent"),
+                false,
+                SessionService.REVOKE_REASON_ROTATED_ON_LOGIN
         );
         authCookieHelper.addSessionCookie(httpResponse, issued.rawToken());
 
-        AuthResponse authResponse = toAuthResponse(user);
+        AuthResponse authResponse = toAuthResponse(user, false, false);
 
         return ResponseEntity.ok(ApiResponse.ok(authResponse, "Xác thực OTP thành công."));
     }
@@ -138,12 +157,21 @@ public class AuthController {
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin phiên đăng nhập hiện tại từ HttpOnly cookie")
-    public ResponseEntity<ApiResponse<AuthResponse>> getProfile(@AuthenticationPrincipal User currentUser) {
+    public ResponseEntity<ApiResponse<AuthResponse>> getProfile(
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
-        return ResponseEntity.ok(ApiResponse.ok(toAuthResponse(principal)));
+        boolean isAdmin = "ADMIN".equalsIgnoreCase(principal.getRole());
+        boolean mfaVerified = isAdmin && Boolean.TRUE.equals(httpRequest.getAttribute(SessionAuthFilter.ATTR_MFA_VERIFIED));
+        boolean mfaEnrolled = isAdmin && adminMfaService.isEnrolled(principal.getId());
+        return ResponseEntity.ok(ApiResponse.ok(toAuthResponse(principal, mfaVerified, mfaEnrolled)));
     }
 
-    private AuthResponse toAuthResponse(User user) {
+    public static AuthResponse toAuthResponse(User user, boolean mfaVerified, boolean mfaEnrolled) {
+        String trustDescription = "ADMIN".equalsIgnoreCase(user.getRole())
+                ? ADMIN_TRUST_DESCRIPTION
+                : VERIFIED_MAILBOX_DESCRIPTION;
         return new AuthResponse(
                 null,
                 user.getId(),
@@ -155,10 +183,12 @@ public class AuthController {
                 user.getFacultyName(),
                 user.getRole(),
                 user.getTrustLevel(),
-                VERIFIED_MAILBOX_DESCRIPTION,
+                trustDescription,
                 user.getMajorName(),
                 user.getAdvisorName(),
-                user.isProfileSelfDeclared()
+                user.isProfileSelfDeclared(),
+                mfaVerified,
+                mfaEnrolled
         );
     }
 }

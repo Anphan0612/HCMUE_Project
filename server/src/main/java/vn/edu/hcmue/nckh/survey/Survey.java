@@ -1,5 +1,6 @@
 package vn.edu.hcmue.nckh.survey;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 
@@ -46,6 +47,7 @@ public class Survey {
 
     private String targetFaculty;
     private Integer targetBatch;
+    @JsonIgnore
     private String secretCompletionCode;
 
     @Column(nullable = false, updatable = false)

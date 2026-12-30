@@ -14,5 +14,7 @@ public record AuthResponse(
         String trustLevelDescription,
         String majorName,
         String advisorName,
-        boolean profileSelfDeclared
+        boolean profileSelfDeclared,
+        boolean mfaVerified,
+        boolean mfaEnrolled
 ) {}

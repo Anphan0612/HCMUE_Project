@@ -14,6 +14,7 @@ import vn.edu.hcmue.nckh.user.User;
 
 import java.io.IOException;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -25,6 +26,8 @@ public class SessionAuthFilter extends OncePerRequestFilter {
 
     public static final String ATTR_AUTH_FAILURE_CODE = "HCMUE_AUTH_FAILURE_CODE";
     public static final String ATTR_AUTH_FAILURE_MESSAGE = "HCMUE_AUTH_FAILURE_MESSAGE";
+    public static final String ATTR_ADMIN_MFA_PENDING = "HCMUE_ADMIN_MFA_PENDING";
+    public static final String ATTR_MFA_VERIFIED = "HCMUE_MFA_VERIFIED";
 
     private final SessionService sessionService;
     private final AuthCookieHelper authCookieHelper;
@@ -48,10 +51,27 @@ public class SessionAuthFilter extends OncePerRequestFilter {
                 switch (validation.status()) {
                     case VALID -> {
                         User user = validation.user();
+                        String normalizedRole = user.getRole() == null
+                                ? "STUDENT"
+                                : user.getRole().trim().toUpperCase(Locale.ROOT);
+                        request.setAttribute(ATTR_MFA_VERIFIED, validation.mfaVerified());
+
+                        String grantedRole;
+                        if ("ADMIN".equals(normalizedRole)) {
+                            if (validation.mfaVerified()) {
+                                grantedRole = "ROLE_ADMIN";
+                            } else {
+                                grantedRole = "ROLE_ADMIN_MFA_PENDING";
+                                request.setAttribute(ATTR_ADMIN_MFA_PENDING, Boolean.TRUE);
+                            }
+                        } else {
+                            grantedRole = "ROLE_" + normalizedRole;
+                        }
+
                         UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
                                 user,
                                 null,
-                                Collections.singletonList(new SimpleGrantedAuthority("ROLE_" + user.getRole()))
+                                Collections.singletonList(new SimpleGrantedAuthority(grantedRole))
                         );
                         SecurityContextHolder.getContext().setAuthentication(authToken);
                         if (validation.cookieRefreshed()) {

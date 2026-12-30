@@ -29,6 +29,7 @@ interface HeaderProps {
   sessionUser?: AuthSessionUser | null;
   onOpenOtpLogin?: () => void;
   onOpenProfileModal?: () => void;
+  onOpenAdminPanel?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -40,6 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
   sessionUser,
   onOpenOtpLogin,
   onOpenProfileModal,
+  onOpenAdminPanel,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -137,7 +139,9 @@ export const Header: React.FC<HeaderProps> = ({
                   <>
                     <UserCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
                     <span className="hidden md:inline max-w-36 truncate">{sessionUser.email}</span>
-                    <span className="md:hidden">Phiên SV</span>
+                    <span className="md:hidden">
+                      {sessionUser.role === 'ADMIN' ? 'Phiên Admin' : 'Phiên SV'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -149,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {sessionUser && onOpenProfileModal && (
+            {sessionUser && sessionUser.role !== 'ADMIN' && onOpenProfileModal && (
               <button
                 type="button"
                 onClick={onOpenProfileModal}
@@ -158,6 +162,20 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <UserCog className="w-4 h-4 text-indigo-800" aria-hidden="true" />
                 <span className="hidden sm:inline">Hồ sơ &amp; Nhóm</span>
+              </button>
+            )}
+
+            {onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors flex items-center gap-1.5 shrink-0"
+                title="Cổng quản trị và xác thực MFA/TOTP"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {sessionUser?.role === 'ADMIN' ? 'Quản trị' : 'Admin'}
+                </span>
               </button>
             )}
 
@@ -265,7 +283,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </>
                   )}
                 </button>
-                {sessionUser && onOpenProfileModal && (
+                {sessionUser && sessionUser.role !== 'ADMIN' && onOpenProfileModal && (
                   <button
                     type="button"
                     onClick={() => {
@@ -278,6 +296,22 @@ export const Header: React.FC<HeaderProps> = ({
                     <span>Hồ sơ tự khai &amp; Nhóm NCKH</span>
                   </button>
                 )}
+              </div>
+            )}
+
+            {onOpenAdminPanel && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAdminPanel();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 transition-colors shadow-xs"
+                >
+                  <ShieldCheck className="w-4 h-4 text-slate-700" aria-hidden="true" />
+                  <span>Cổng quản trị &amp; MFA/TOTP</span>
+                </button>
               </div>
             )}
 

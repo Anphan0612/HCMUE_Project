@@ -12,6 +12,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -48,6 +50,11 @@ public class SecurityConfig {
         this.authCookieHelper = authCookieHelper;
         this.objectMapper = objectMapper;
         this.swaggerEnabled = swaggerEnabled;
+    }
+
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(10);
     }
 
     @Bean
@@ -89,6 +96,15 @@ public class SecurityConfig {
                                 );
                                 return;
                             }
+                            if (Boolean.TRUE.equals(request.getAttribute(SessionAuthFilter.ATTR_ADMIN_MFA_PENDING))) {
+                                writeJsonError(
+                                        response,
+                                        HttpServletResponse.SC_FORBIDDEN,
+                                        "Vui lòng hoàn tất xác thực hai yếu tố (MFA/TOTP) để truy cập chức năng quản trị.",
+                                        "MFA_REQUIRED"
+                                );
+                                return;
+                            }
                             writeJsonError(
                                     response,
                                     HttpServletResponse.SC_FORBIDDEN,
@@ -103,14 +119,25 @@ public class SecurityConfig {
                             HttpMethod.POST,
                             "/api/auth/send-otp",
                             "/api/auth/verify-otp",
-                            "/api/auth/logout"
+                            "/api/auth/logout",
+                            "/api/admin/auth/login"
                     ).permitAll();
+                    auth.requestMatchers(HttpMethod.GET, "/api/auth/me")
+                            .hasAnyRole("STUDENT", "LECTURER", "ADMIN", "ADMIN_MFA_PENDING");
+                    auth.requestMatchers("/api/admin/mfa/recovery-codes/regenerate").hasRole("ADMIN");
+                    auth.requestMatchers(
+                            "/api/admin/mfa/setup",
+                            "/api/admin/mfa/confirm",
+                            "/api/admin/mfa/verify",
+                            "/api/admin/mfa/recover"
+                    ).hasAnyRole("ADMIN_MFA_PENDING", "ADMIN");
+                    auth.requestMatchers("/api/admin/**").hasRole("ADMIN");
                     auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
                     if (swaggerEnabled) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
-                    // /api/auth/me, /api/users/**, /api/groups/**, /api/surveys/**, /api/wallet/** and all other endpoints require a valid session
-                    auth.anyRequest().authenticated();
+                    // All non-MFA authenticated business routes explicitly exclude ROLE_ADMIN_MFA_PENDING -> 403 MFA_REQUIRED
+                    auth.anyRequest().hasAnyRole("STUDENT", "LECTURER", "ADMIN");
                 })
                 .addFilterBefore(sessionAuthFilter, UsernamePasswordAuthenticationFilter.class);
 

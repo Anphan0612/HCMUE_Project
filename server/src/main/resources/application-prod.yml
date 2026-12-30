@@ -33,6 +33,8 @@ springdoc:
 app:
   auth:
     cookie-secure: ${APP_AUTH_COOKIE_SECURE:true}
+  mfa:
+    require-dedicated-keys: ${APP_MFA_REQUIRE_DEDICATED_KEYS:true}
 
 logging:
   level:
