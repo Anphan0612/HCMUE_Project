@@ -244,7 +244,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({ news }) => {
               </div>
 
               <div className="pt-4 border-t border-slate-100 text-xs text-slate-500">
-                Mọi thắc mắc về cuộc thi xin liên hệ Trợ lý NCKH Khoa qua email: <strong>khgd.nckh@edu-univ.vn</strong> hoặc Hotline: <strong>(024) 3754.7892</strong>.
+                Nội dung trên là dữ liệu mẫu minh họa thuộc dự án cá nhân thử nghiệm — không phải thông báo hoặc lịch thi chính thức của Trường/Khoa.
               </div>
             </div>
 

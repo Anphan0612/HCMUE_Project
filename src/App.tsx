@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { PageType, ResearchActivity, ResearchSurvey, AcademicDocument, ResearchThesis, NewsItem } from './types';
-import { 
-  INITIAL_ACTIVITIES, 
-  INITIAL_SURVEYS, 
-  INITIAL_DOCUMENTS, 
-  INITIAL_AWARDS, 
-  INITIAL_THESES, 
-  INITIAL_NEWS 
+import {
+  INITIAL_ACTIVITIES,
+  INITIAL_SURVEYS,
+  INITIAL_DOCUMENTS,
+  INITIAL_AWARDS,
+  INITIAL_THESES,
+  INITIAL_NEWS
 } from './data/initialData';
 
 import { Header } from './components/Header';
@@ -33,6 +34,19 @@ import { LibraryPage } from './pages/LibraryPage';
 import { NewsPage } from './pages/NewsPage';
 import { ContactPage } from './pages/ContactPage';
 
+const PAGE_TITLES: Record<PageType, string> = {
+  home: 'Trang chủ | Cổng NCKH Mẫu (Dự án cá nhân)',
+  activities: 'Hoạt động NCKH | Cổng NCKH Mẫu (Dự án cá nhân)',
+  surveys: 'Khảo sát NCKH | Cổng NCKH Mẫu (Dự án cá nhân)',
+  documents: 'Văn bản & Biểu mẫu | Cổng NCKH Mẫu (Dự án cá nhân)',
+  commendations: 'Tuyên dương | Cổng NCKH Mẫu (Dự án cá nhân)',
+  library: 'Thư viện NCKH | Cổng NCKH Mẫu (Dự án cá nhân)',
+  news: 'Tin tức & Sự kiện | Cổng NCKH Mẫu (Dự án cá nhân)',
+  contact: 'Liên hệ mẫu | Cổng NCKH Mẫu (Dự án cá nhân)',
+};
+
+const IS_DEV = import.meta.env.DEV;
+
 export default function App() {
   const [currentPage, setCurrentPage] = useState<PageType>('home');
   const [activities, setActivities] = useState<ResearchActivity[]>(INITIAL_ACTIVITIES);
@@ -51,6 +65,9 @@ export default function App() {
   const [isAdminAuthModalOpen, setIsAdminAuthModalOpen] = useState(false);
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
+
+  const mainRef = useRef<HTMLElement>(null);
+  const handleCloseQuickSearch = useCallback(() => setIsQuickSearchOpen(false), []);
 
   // Restore server-backed HttpOnly cookie session across page reloads (ADR-001 §5)
   useEffect(() => {
@@ -71,15 +88,43 @@ export default function App() {
     };
   }, []);
 
-  // Smooth scroll to top when changing pages
+  // Update document title per view (WCAG 2.4.2) and scroll to top respecting reduced motion
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.title = PAGE_TITLES[currentPage];
+    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+  }, [currentPage]);
+
+  const handleNavigate = useCallback((page: PageType) => {
+    if (page === currentPage) return;
+
+    const focusMain = () => {
+      mainRef.current?.focus({ preventScroll: true });
+    };
+
+    const doc = document as Document & {
+      startViewTransition?: (callback: () => void) => { finished: Promise<void> };
+    };
+    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (!doc.startViewTransition || prefersReducedMotion) {
+      setCurrentPage(page);
+      requestAnimationFrame(focusMain);
+      return;
+    }
+
+    const transition = doc.startViewTransition(() => {
+      flushSync(() => {
+        setCurrentPage(page);
+      });
+    });
+    transition.finished.finally(focusMain);
   }, [currentPage]);
 
   // Keyboard shortcut Ctrl+K or Cmd+K for quick search
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsQuickSearchOpen((prev) => !prev);
       }
@@ -87,6 +132,19 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  const handleOpenNewSurveyModal = useCallback(() => {
+    handleNavigate('surveys');
+    if (!sessionUser) {
+      setIsOtpLoginModalOpen(true);
+      return;
+    }
+    if (sessionUser.role === 'ADMIN' && !sessionUser.mfaVerified) {
+      setIsAdminAuthModalOpen(true);
+      return;
+    }
+    setIsNewSurveyModalOpen(true);
+  }, [handleNavigate, sessionUser]);
 
   const handleAddActivity = (newAct: ResearchActivity) => {
     setActivities((prev) => [newAct, ...prev]);
@@ -125,13 +183,10 @@ export default function App() {
       {/* Top Navigation */}
       <Header
         currentPage={currentPage}
-        onNavigate={setCurrentPage}
+        onNavigate={handleNavigate}
         onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
-        onOpenNewSurveyModal={() => {
-          setCurrentPage('surveys');
-          setIsNewSurveyModalOpen(true);
-        }}
-        onOpenAuthTestHarness={() => setIsAuthTestModalOpen(true)}
+        onOpenNewSurveyModal={handleOpenNewSurveyModal}
+        onOpenAuthTestHarness={IS_DEV ? () => setIsAuthTestModalOpen(true) : undefined}
         sessionUser={sessionUser}
         onOpenOtpLogin={() => setIsOtpLoginModalOpen(true)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
@@ -145,10 +200,10 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1">
+      <main id="main-content" ref={mainRef} tabIndex={-1} className="flex-1 focus-visible:outline-none">
         {currentPage === 'home' && (
           <HomePage
-            onNavigate={setCurrentPage}
+            onNavigate={handleNavigate}
             activities={activities}
             documents={documents}
             awards={awards}
@@ -170,6 +225,9 @@ export default function App() {
             onAnswerSurvey={handleAnswerSurvey}
             isCreateModalOpen={isNewSurveyModalOpen}
             setIsCreateModalOpen={setIsNewSurveyModalOpen}
+            sessionUser={sessionUser}
+            onRequireLogin={() => setIsOtpLoginModalOpen(true)}
+            onRequireAdminMfa={() => setIsAdminAuthModalOpen(true)}
           />
         )}
 
@@ -203,8 +261,8 @@ export default function App() {
       {/* Global Quick Search Modal */}
       <QuickSearchModal
         isOpen={isQuickSearchOpen}
-        onClose={() => setIsQuickSearchOpen(false)}
-        onNavigate={setCurrentPage}
+        onClose={handleCloseQuickSearch}
+        onNavigate={handleNavigate}
         theses={theses}
         documents={documents}
         surveys={surveys}
@@ -221,6 +279,7 @@ export default function App() {
         onSignedOut={() => {
           setSessionUser(null);
           setIsProfileModalOpen(false);
+          setIsNewSurveyModalOpen(false);
         }}
       />
 
@@ -233,6 +292,7 @@ export default function App() {
         onSessionExpired={() => {
           setSessionUser(null);
           setIsProfileModalOpen(false);
+          setIsNewSurveyModalOpen(false);
         }}
       />
 
@@ -257,20 +317,23 @@ export default function App() {
         onMfaOrSessionLost={(reason) => {
           if (reason === 'session-expired') {
             setSessionUser(null);
+            setIsNewSurveyModalOpen(false);
           }
           setIsAdminPanelOpen(false);
           setIsAdminAuthModalOpen(true);
         }}
       />
 
-      {/* Auth & Demographic Classification Test Harness Modal */}
-      <AuthTestHarnessModal
-        isOpen={isAuthTestModalOpen}
-        onClose={() => setIsAuthTestModalOpen(false)}
-      />
+      {/* Auth & Demographic Classification Test Harness Modal (DEV only) */}
+      {IS_DEV && (
+        <AuthTestHarnessModal
+          isOpen={isAuthTestModalOpen}
+          onClose={() => setIsAuthTestModalOpen(false)}
+        />
+      )}
 
       {/* Footer */}
-      <Footer onNavigate={setCurrentPage} />
+      <Footer onNavigate={handleNavigate} />
     </div>
   );
 }
