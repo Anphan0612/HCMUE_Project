@@ -167,6 +167,18 @@ if (stagingSmoke) {
     const healthRes = await fetch(`${base}/healthz`, {signal: AbortSignal.timeout(10_000)});
     assert.equal(healthRes.status, 200, '/healthz');
 
+    const rootRes = await fetch(`${base}/`, {signal: AbortSignal.timeout(10_000)});
+    assert.equal(rootRes.status, 200, '/');
+    const rootHtml = await rootRes.text();
+    assert.ok(
+      rootHtml.includes('Cổng NCKH Mẫu (Dự án cá nhân)'),
+      'Root HTML must carry the S2-05 non-official personal project title'
+    );
+    assert.ok(
+      !/edu-univ\.vn/i.test(rootHtml),
+      'Root HTML must not contain legacy edu-univ.vn references'
+    );
+
     const csrfRes = await fetch(`${base}/api/auth/csrf`, {signal: AbortSignal.timeout(10_000)});
     assert.equal(csrfRes.status, 200, '/api/auth/csrf');
     const csrfCookie = csrfRes.headers.getSetCookie().find(entry => entry.startsWith('XSRF-TOKEN='));
@@ -177,7 +189,15 @@ if (stagingSmoke) {
     assert.ok(csrfMatch && csrfMatch[1].length > 0, 'staging XSRF-TOKEN value must be non-empty');
     const csrfToken = csrfMatch[1];
 
-    for (const path of ['/api/auth/me', '/api/surveys', '/api/wallet/1']) {
+    for (const path of [
+      '/api/auth/me',
+      '/api/users/me/profile',
+      '/api/groups',
+      '/api/surveys',
+      '/api/wallet/1',
+      '/api/admin/users',
+      '/api/admin/audit-logs',
+    ]) {
       const response = await fetch(base + path, {signal: AbortSignal.timeout(10_000)});
       assert.equal(response.status, 401, path);
       const body = await response.json();
@@ -215,7 +235,32 @@ if (stagingSmoke) {
     assert.equal(withCsrfBody.success, false);
     assert.equal(withCsrfBody.errorCode, 'DOMAIN_NOT_ALLOWED');
 
-    console.log('PASS: staging smoke (non-root, fail-closed env, Secure CSRF cookie, auth locks, private paths, CSRF & domain guard)');
+    const adminNoCsrfRes = await fetch(`${base}/api/admin/auth/login`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email: 'nobody@example.invalid', password: 'WrongPassword123!'}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(adminNoCsrfRes.status, 403, 'POST /api/admin/auth/login without CSRF');
+    const adminNoCsrfBody = await adminNoCsrfRes.json();
+    assert.equal(adminNoCsrfBody.errorCode, 'CSRF_TOKEN_INVALID');
+
+    const adminBadCredRes = await fetch(`${base}/api/admin/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `XSRF-TOKEN=${csrfToken}`,
+        'X-XSRF-TOKEN': csrfToken,
+      },
+      body: JSON.stringify({email: 'nobody@example.invalid', password: 'WrongPassword123!'}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(adminBadCredRes.status, 401, 'POST /api/admin/auth/login with bogus credentials');
+    const adminBadCredBody = await adminBadCredRes.json();
+    assert.equal(adminBadCredBody.success, false);
+    assert.equal(adminBadCredBody.errorCode, 'INVALID_ADMIN_CREDENTIALS');
+
+    console.log('PASS: staging smoke (non-root, fail-closed env, S2-05 disclaimer, Secure CSRF cookie, auth locks, admin CSRF/login guard, private paths, domain guard)');
   } catch (err) {
     primaryError = err;
     throw err;

@@ -9,7 +9,7 @@ function usageAndExit(message) {
   if (message) console.error(`ERROR: ${message}`);
   console.error(
     'Usage: node scripts/verify-staging.mjs --url=https://<staging-host> ' +
-      '[--loopback=http://127.0.0.1:3100] [--check-docker-isolation] [--skip-loopback]'
+      '[--loopback=http://127.0.0.1:3100] [--tailnet] [--check-docker-isolation] [--skip-loopback]'
   );
   process.exit(1);
 }
@@ -45,6 +45,21 @@ async function assertAppSuite(label, baseUrl, extraHeaders = {}) {
   });
   assert.equal(healthRes.status, 200, `${label}: GET /healthz expected 200`);
 
+  const rootRes = await fetch(`${baseUrl}/`, {
+    ...fetchOpts(),
+    headers: extraHeaders,
+  });
+  assert.equal(rootRes.status, 200, `${label}: GET / expected 200`);
+  const rootHtml = await rootRes.text();
+  assert.ok(
+    rootHtml.includes('Cổng NCKH Mẫu (Dự án cá nhân)'),
+    `${label}: root HTML must carry the S2-05 non-official personal project title`
+  );
+  assert.ok(
+    !/edu-univ\.vn/i.test(rootHtml),
+    `${label}: root HTML must not contain legacy edu-univ.vn references`
+  );
+
   const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
     ...fetchOpts(),
     headers: extraHeaders,
@@ -54,7 +69,15 @@ async function assertAppSuite(label, baseUrl, extraHeaders = {}) {
   assertHeaderToken(csrfRes.headers, 'x-frame-options', 'DENY', label);
   const csrfToken = parseCsrfCookie(csrfRes.headers.getSetCookie());
 
-  for (const path of ['/api/auth/me', '/api/surveys', '/api/wallet/1']) {
+  for (const path of [
+    '/api/auth/me',
+    '/api/users/me/profile',
+    '/api/groups',
+    '/api/surveys',
+    '/api/wallet/1',
+    '/api/admin/users',
+    '/api/admin/audit-logs',
+  ]) {
     const res = await fetch(`${baseUrl}${path}`, {
       ...fetchOpts(),
       headers: extraHeaders,
@@ -111,7 +134,33 @@ async function assertAppSuite(label, baseUrl, extraHeaders = {}) {
     `${label}: non-HCMUE domain expected DOMAIN_NOT_ALLOWED`
   );
 
-  console.log(`PASS: ${label} app suite (headers, Secure CSRF cookie, auth locks, private paths, domain guard)`);
+  const adminNoCsrfRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
+    ...fetchOpts(),
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', ...extraHeaders},
+    body: JSON.stringify({email: 'nobody@example.invalid', password: 'WrongPassword123!'}),
+  });
+  assert.equal(adminNoCsrfRes.status, 403, `${label}: POST /api/admin/auth/login without CSRF expected 403`);
+  const adminNoCsrfBody = await adminNoCsrfRes.json();
+  assert.equal(adminNoCsrfBody.errorCode, 'CSRF_TOKEN_INVALID');
+
+  const adminBadCredRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
+    ...fetchOpts(),
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: `XSRF-TOKEN=${csrfToken}`,
+      'X-XSRF-TOKEN': csrfToken,
+      ...extraHeaders,
+    },
+    body: JSON.stringify({email: 'nobody@example.invalid', password: 'WrongPassword123!'}),
+  });
+  assert.equal(adminBadCredRes.status, 401, `${label}: POST /api/admin/auth/login with bogus creds expected 401`);
+  const adminBadCredBody = await adminBadCredRes.json();
+  assert.equal(adminBadCredBody.success, false);
+  assert.equal(adminBadCredBody.errorCode, 'INVALID_ADMIN_CREDENTIALS');
+
+  console.log(`PASS: ${label} app suite (headers, S2-05 disclaimer, Secure CSRF cookie, auth locks, admin CSRF/login guard, private paths, domain guard)`);
 }
 
 function runDocker(args) {
@@ -211,36 +260,42 @@ if (!['127.0.0.1', 'localhost'].includes(loopbackUrl.hostname)) {
 }
 const normalizedLoopbackBase = loopbackUrl.origin;
 
+const tailnetMode = process.argv.includes('--tailnet');
 const checkDockerIsolation = process.argv.includes('--check-docker-isolation');
 const skipLoopback = process.argv.includes('--skip-loopback');
 const expectedWebPort = !skipLoopback && loopbackUrl.port ? loopbackUrl.port : '3100';
 
-// 1. Public HTTPS Access Gate must block unauthenticated callers.
-const unauthRes = await fetch(`${normalizedPublicBase}/healthz`, {
-  redirect: 'manual',
-  signal: AbortSignal.timeout(15_000),
-});
-assert.notEqual(
-  unauthRes.status,
-  200,
-  'Public staging /healthz returned 200 without Access authentication — enable Zero Trust Access before continuing.'
-);
-assert.ok(
-  [302, 303, 401, 403].includes(unauthRes.status),
-  `Expected unauthenticated staging access gate status in {302, 303, 401, 403}, got ${unauthRes.status}`
-);
-console.log(`PASS: Public HTTPS access gate blocked unauthenticated /healthz with HTTP ${unauthRes.status}`);
-
-// 2. Optional authenticated HTTPS check using Cloudflare Access Service Token env vars (never printed).
-const cfClientId = process.env.CF_ACCESS_CLIENT_ID;
-const cfClientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
-if (cfClientId && cfClientSecret) {
-  await assertAppSuite('HTTPS (CF Access service token)', normalizedPublicBase, {
-    'CF-Access-Client-Id': cfClientId,
-    'CF-Access-Client-Secret': cfClientSecret,
-  });
+if (tailnetMode) {
+  // Private Tailscale Serve mode: run authenticated tailnet HTTPS suite directly.
+  await assertAppSuite('HTTPS (Tailscale Serve)', normalizedPublicBase);
 } else {
-  console.log('SKIP: Authenticated HTTPS suite (set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET env vars to enable)');
+  // 1. Public HTTPS Access Gate must block unauthenticated callers.
+  const unauthRes = await fetch(`${normalizedPublicBase}/healthz`, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.notEqual(
+    unauthRes.status,
+    200,
+    'Public staging /healthz returned 200 without Access authentication — enable Zero Trust Access before continuing.'
+  );
+  assert.ok(
+    [302, 303, 401, 403].includes(unauthRes.status),
+    `Expected unauthenticated staging access gate status in {302, 303, 401, 403}, got ${unauthRes.status}`
+  );
+  console.log(`PASS: Public HTTPS access gate blocked unauthenticated /healthz with HTTP ${unauthRes.status}`);
+
+  // 2. Optional authenticated HTTPS check using Cloudflare Access Service Token env vars (never printed).
+  const cfClientId = process.env.CF_ACCESS_CLIENT_ID;
+  const cfClientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
+  if (cfClientId && cfClientSecret) {
+    await assertAppSuite('HTTPS (CF Access service token)', normalizedPublicBase, {
+      'CF-Access-Client-Id': cfClientId,
+      'CF-Access-Client-Secret': cfClientSecret,
+    });
+  } else {
+    console.log('SKIP: Authenticated HTTPS suite (set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET env vars to enable)');
+  }
 }
 
 // 3. Loopback app verification suite.
