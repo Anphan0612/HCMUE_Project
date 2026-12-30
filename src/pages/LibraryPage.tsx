@@ -98,7 +98,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             Trang 6: Thư Viện NCKH & Thư Viện Số Nhà Trường
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-            Tra cứu toàn văn các đề tài nghiên cứu khoa học sinh viên đã bảo vệ thành công, đọc tóm tắt (Abstract) và kết nối trực tiếp hệ thống Thư viện số DSpace và cơ sở dữ liệu quốc tế ERIC.
+            Tra cứu các đề tài nghiên cứu khoa học mẫu minh họa, đọc tóm tắt (Abstract) và mở liên kết tới các nguồn tài nguyên học thuật mở như DOAJ, ERIC và NASATI.
           </p>
         </div>
 
@@ -284,7 +284,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 Không Gian Nghiên Cứu Và Kết Nối Dữ Liệu Học Thuật Mở
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 max-w-2xl mt-1 leading-relaxed">
-                Sinh viên Khoa KHGD được cấp quyền truy cập tài nguyên nghiên cứu toàn văn, kho luận án tiến sĩ và hệ thống máy chủ thư viện số 24/7 bằng tài khoản email trường.
+                Danh sách minh họa các liên kết học thuật công khai (DOAJ, ERIC, NASATI, VNIES) để tham khảo tài liệu nghiên cứu mở.
               </p>
             </div>
           </div>
@@ -325,7 +325,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   <a
                     href={res.accessUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="px-4 py-2 bg-indigo-950 hover:bg-indigo-900 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
                   >
                     <span>Truy cập Cổng Thư viện</span>
@@ -336,17 +336,17 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             ))}
           </div>
 
-          {/* Guide for Student Library Account */}
+          {/* Note on Open Educational Resources */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 text-xs text-slate-600 space-y-2">
             <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-600" />
-              <span>Hướng Dẫn Sinh Viên Truy Cập Tài Liệu Nghiên Cứu Quốc Tế Tại Thư Viện</span>
+              <Sparkles className="w-4 h-4 text-amber-600" aria-hidden="true" />
+              <span>Lưu Ý Về Nguồn Tài Nguyên Tham Khảo (Dự Án Cá Nhân)</span>
             </h4>
             <p>
-              1. Sử dụng tài khoản email sinh viên đuôi <code className="bg-white px-1.5 py-0.5 rounded border border-slate-200 font-mono">@edu-univ.vn</code> để đăng nhập vào cổng DSpace của trường.
+              1. Đây là cổng thông tin mẫu thử nghiệm — các đề tài nội bộ hiển thị phía trên là dữ liệu minh họa, không phải kho lưu trữ chính thức của Trường/Khoa.
             </p>
             <p>
-              2. Để tra cứu các bài báo Scopus, Web of Science hoặc SpringerLink ngoài khuôn viên trường, sinh viên sử dụng mạng ảo VPN trường hoặc liên hệ cán bộ thư viện tại Tầng 2 Trung tâm Học liệu.
+              2. Các liên kết ngoài như DOAJ, ERIC và NASATI dẫn trực tiếp đến cơ sở dữ liệu học thuật công khai để sinh viên tham khảo tài liệu mở.
             </p>
           </div>
         </div>

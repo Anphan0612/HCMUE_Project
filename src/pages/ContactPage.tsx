@@ -1,21 +1,28 @@
-import React, { useState } from 'react';
-import { 
-  PhoneCall, 
-  Mail, 
-  MapPin, 
-  Clock, 
-  Send, 
-  CheckCircle2, 
-  HelpCircle, 
-  ChevronDown, 
-  ChevronUp, 
-  UserCheck, 
-  Building2, 
+import React, { useId, useState } from 'react';
+import {
+  PhoneCall,
+  Mail,
+  MapPin,
+  Clock,
+  Send,
+  CheckCircle2,
+  HelpCircle,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
+  Building2,
   GraduationCap
 } from 'lucide-react';
 import { FACULTY_INFO } from '../data/initialData';
 
 export const ContactPage: React.FC = () => {
+  const nameId = useId();
+  const mssvId = useId();
+  const emailId = useId();
+  const phoneId = useId();
+  const inquiryTypeId = useId();
+  const messageId = useId();
+
   const [senderName, setSenderName] = useState('');
   const [studentId, setStudentId] = useState('');
   const [email, setEmail] = useState('');
@@ -66,16 +73,24 @@ export const ContactPage: React.FC = () => {
       <div className="bg-white rounded-2xl border border-slate-200 p-8 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-teal-800 uppercase tracking-wide">
-            <PhoneCall className="w-4 h-4" />
-            <span>KÊNH HỖ TRỢ VÀ GIẢI ĐÁP HỌC THUẬT</span>
+            <PhoneCall className="w-4 h-4" aria-hidden="true" />
+            <span>TRANG LIÊN HỆ MẪU (DỰ ÁN CÁ NHÂN)</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 font-academic">
-            Trang 8: Thông Tin Liên Hệ & Tư Vấn NCKH
+            Trang 8: Thông Tin Liên Hệ &amp; Tư Vấn Mẫu
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-            Văn phòng Khoa Khoa học Giáo dục và Tổ NCKH luôn đồng hành cùng sinh viên. Quý thầy cô và các bạn sinh viên có thể liên hệ trực tiếp hoặc gửi câu hỏi trực tuyến dưới đây.
+            Trang này minh họa giao diện kênh hỗ trợ và hỏi đáp học thuật. Toàn bộ địa chỉ, email, số điện thoại và biểu mẫu bên dưới đều là dữ liệu mẫu.
           </p>
         </div>
+      </div>
+
+      {/* Non-official Demo Alert */}
+      <div role="note" className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-3.5 text-xs text-amber-950">
+        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+        <span>
+          <strong>Lưu ý:</strong> Đây là <strong>dự án cá nhân thử nghiệm</strong> — không phải văn phòng chính thức của Khoa KHGD hay Trường ĐH Sư phạm TP.HCM (HCMUE). Việc gửi biểu mẫu chỉ tạo mã phiếu mô phỏng tại trình duyệt.
+        </span>
       </div>
 
       {/* Grid: Contact Information & Online Inquiry Form */}
@@ -90,36 +105,33 @@ export const ContactPage: React.FC = () => {
 
             <div className="space-y-4 text-xs text-slate-600">
               <div className="flex items-start gap-3">
-                <MapPin className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <MapPin className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-slate-900">Địa chỉ văn phòng:</span>
+                  <span className="font-semibold text-slate-900">Địa chỉ minh họa:</span>
                   <p className="mt-0.5">{FACULTY_INFO.address}</p>
-                  <p className="text-slate-500 mt-0.5">Phòng trực tiếp: P.304 & P.305, Tầng 3 Nhà A4</p>
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
-                <Clock className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <Clock className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-slate-900">Thời gian làm việc & tiếp SV:</span>
+                  <span className="font-semibold text-slate-900">Giờ làm việc (mẫu):</span>
                   <p className="mt-0.5">Thứ Hai - Thứ Sáu: 08:00 - 11:30 | 13:30 - 17:00</p>
-                  <p className="text-slate-500 mt-0.5">(Thứ Bảy & Chủ Nhật nghỉ theo quy định trường)</p>
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
-                <PhoneCall className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <PhoneCall className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-slate-900">Điện thoại liên hệ:</span>
-                  <p className="mt-0.5">Văn phòng Khoa: (024) 3754.7892</p>
-                  <p className="text-amber-800 font-medium mt-0.5">Hotline trợ lý NCKH: 0988.245.890</p>
+                  <span className="font-semibold text-slate-900">Điện thoại mẫu:</span>
+                  <p className="mt-0.5">{FACULTY_INFO.hotline}</p>
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
-                <Mail className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <Mail className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-slate-900">Hòm thư điện tử:</span>
+                  <span className="font-semibold text-slate-900">Hòm thư mẫu:</span>
                   <p className="mt-0.5 font-mono text-indigo-950 font-medium">{FACULTY_INFO.email}</p>
                 </div>
               </div>
@@ -135,15 +147,15 @@ export const ContactPage: React.FC = () => {
 
             <div className="space-y-3">
               <div className="p-3 bg-white rounded-lg border border-slate-200">
-                <div className="font-semibold text-slate-900">TS. Nguyễn Thị Bích Loan</div>
-                <div className="text-slate-500">Phó Trưởng khoa phụ trách NCKH & Hợp tác quốc tế</div>
-                <div className="text-[11px] text-indigo-950 mt-1">Email: loan.ntb@edu-univ.vn</div>
+                <div className="font-semibold text-slate-900">Cố vấn phụ trách NCKH (mẫu)</div>
+                <div className="text-slate-500">Minh họa vai trò quản lý học thuật</div>
+                <div className="text-[11px] text-indigo-950 mt-1">Email mẫu: demo-advisor@example.invalid</div>
               </div>
 
               <div className="p-3 bg-white rounded-lg border border-slate-200">
-                <div className="font-semibold text-slate-900">ThS. Phạm Văn Huy</div>
-                <div className="text-slate-500">Trợ lý Nghiên cứu Khoa học Sinh viên</div>
-                <div className="text-[11px] text-indigo-950 mt-1">Phòng trực: P.304 Nhà A4 · ĐT: 0988.245.890</div>
+                <div className="font-semibold text-slate-900">Trợ lý NCKH sinh viên (mẫu)</div>
+                <div className="text-slate-500">Minh họa vai trò hỗ trợ sinh viên</div>
+                <div className="text-[11px] text-indigo-950 mt-1">Email mẫu: demo-support@example.invalid</div>
               </div>
             </div>
           </div>
@@ -162,27 +174,28 @@ export const ContactPage: React.FC = () => {
             </div>
 
             {isSubmitted ? (
-              <div className="py-10 text-center space-y-4">
-                <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto animate-bounce" />
+              <div role="status" className="py-10 text-center space-y-4">
+                <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto" aria-hidden="true" />
                 <h3 className="text-xl font-bold text-slate-900 font-academic">
-                  Gửi yêu cầu hỗ trợ thành công!
+                  Đã tạo phiếu thắc mắc mô phỏng!
                 </h3>
                 <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                  Cảm ơn sinh viên <span className="font-semibold text-slate-900">{senderName}</span>. Yêu cầu tư vấn của bạn đã được chuyển đến Trợ lý NCKH Khoa KHGD.
+                  Cảm ơn <span className="font-semibold text-slate-900">{senderName}</span>. Biểu mẫu này chỉ chạy cục bộ trên trình duyệt để minh họa giao diện (không gửi email thực tế).
                 </p>
 
                 <div className="p-4 bg-stone-50 border border-slate-200 rounded-xl max-w-sm mx-auto text-xs space-y-1">
-                  <div className="text-slate-500">Mã phiếu tiếp nhận (Tracking Ticket):</div>
+                  <div className="text-slate-500">Mã phiếu tiếp nhận (Tracking Ticket — demo):</div>
                   <div className="text-base font-mono font-bold text-indigo-950 tracking-wider">
                     {ticketId}
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    Phản hồi sẽ được gửi đến email: <span className="font-medium text-slate-800">{email}</span>
+                    Email nhập mẫu: <span className="font-medium text-slate-800">{email}</span>
                   </div>
                 </div>
 
                 <div className="pt-4">
                   <button
+                    type="button"
                     onClick={() => {
                       setIsSubmitted(false);
                       setMessage('');
@@ -197,12 +210,14 @@ export const ContactPage: React.FC = () => {
               <form onSubmit={handleSubmitInquiry} className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">
+                    <label htmlFor={nameId} className="block font-medium text-slate-700 mb-1">
                       Họ và tên sinh viên *
                     </label>
                     <input
+                      id={nameId}
                       type="text"
                       required
+                      autoComplete="name"
                       value={senderName}
                       onChange={(e) => setSenderName(e.target.value)}
                       placeholder="Nguyễn Văn An"
@@ -211,15 +226,16 @@ export const ContactPage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">
+                    <label htmlFor={mssvId} className="block font-medium text-slate-700 mb-1">
                       Mã số sinh viên (MSSV) *
                     </label>
                     <input
+                      id={mssvId}
                       type="text"
                       required
                       value={studentId}
                       onChange={(e) => setStudentId(e.target.value)}
-                      placeholder="725101001"
+                      placeholder="VD: 50.01.104.000"
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-900"
                     />
                   </div>
@@ -227,56 +243,62 @@ export const ContactPage: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">
-                      Email sinh viên (@edu-univ.vn) *
+                    <label htmlFor={emailId} className="block font-medium text-slate-700 mb-1">
+                      Email liên hệ (@student.hcmue.edu.vn) *
                     </label>
                     <input
+                      id={emailId}
                       type="email"
                       required
+                      autoComplete="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="an.nv@edu-univ.vn"
+                      placeholder="sv@example.invalid"
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-900"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">
+                    <label htmlFor={phoneId} className="block font-medium text-slate-700 mb-1">
                       Số điện thoại liên hệ *
                     </label>
                     <input
+                      id={phoneId}
                       type="tel"
                       required
+                      autoComplete="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="0912 345 678"
+                      placeholder="0900 000 000"
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-900"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label htmlFor={inquiryTypeId} className="block font-medium text-slate-700 mb-1">
                     Chủ đề / Vấn đề cần hỗ trợ *
                   </label>
                   <select
+                    id={inquiryTypeId}
                     value={inquiryType}
                     onChange={(e) => setInquiryType(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
                   >
-                    <option value="Đăng ký đề tài">Thắc mắc về Đăng ký đề tài & Thuyết minh Mẫu 01</option>
-                    <option value="Tìm GVHD">Cần kết nối & Giới thiệu Giảng viên hướng dẫn</option>
+                    <option value="Đăng ký đề tài">Thắc mắc về Đăng ký đề tài &amp; Thuyết minh Mẫu 01</option>
+                    <option value="Tìm GVHD">Cần kết nối &amp; Giới thiệu Giảng viên hướng dẫn</option>
                     <option value="Kinh phí & Thủ tục">Quy trình giải ngân kinh phí hỗ trợ đề tài</option>
-                    <option value="Bảo vệ & Nghiệm thu">Hồ sơ nghiệm thu & Hội đồng bảo vệ cấp Khoa</option>
+                    <option value="Bảo vệ & Nghiệm thu">Hồ sơ nghiệm thu &amp; Hội đồng bảo vệ cấp Khoa</option>
                     <option value="Ý kiến khác">Ý kiến và đề xuất khác</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label htmlFor={messageId} className="block font-medium text-slate-700 mb-1">
                     Nội dung chi tiết câu hỏi *
                   </label>
                   <textarea
+                    id={messageId}
                     required
                     rows={4}
                     value={message}
@@ -291,8 +313,8 @@ export const ContactPage: React.FC = () => {
                     type="submit"
                     className="px-6 py-2.5 bg-indigo-950 hover:bg-indigo-900 text-white font-semibold rounded-lg shadow-xs transition-colors flex items-center gap-2"
                   >
-                    <Send className="w-4 h-4" />
-                    <span>Gửi Phiếu Thắc Mắc Đến Ban NCKH</span>
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                    <span>Gửi Phiếu Thắc Mắc (Mô phỏng)</span>
                   </button>
                 </div>
               </form>
@@ -325,18 +347,24 @@ export const ContactPage: React.FC = () => {
                 className="border border-slate-200 rounded-xl overflow-hidden transition-all"
               >
                 <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  aria-controls={`faq-panel-${idx}`}
                   onClick={() => setExpandedFaq(isExpanded ? null : idx)}
                   className="w-full text-left p-4 bg-slate-50/70 hover:bg-slate-100/70 transition-colors flex items-center justify-between gap-4 font-semibold text-xs sm:text-sm text-slate-900"
                 >
                   <span>{faq.q}</span>
                   {isExpanded ? (
-                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
                   ) : (
-                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
                   )}
                 </button>
                 {isExpanded && (
-                  <div className="p-4 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed border-t border-slate-200">
+                  <div
+                    id={`faq-panel-${idx}`}
+                    className="p-4 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed border-t border-slate-200"
+                  >
                     {faq.a}
                   </div>
                 )}

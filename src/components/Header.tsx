@@ -1,16 +1,16 @@
-import React, { useState } from 'react';
-import { 
-  GraduationCap, 
-  Search, 
-  Menu, 
-  X, 
-  BookOpen, 
-  FileText, 
-  Award, 
-  ClipboardCheck, 
-  Camera, 
-  Newspaper, 
-  PhoneCall, 
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  GraduationCap,
+  Search,
+  Menu,
+  X,
+  BookOpen,
+  FileText,
+  Award,
+  ClipboardCheck,
+  Camera,
+  Newspaper,
+  PhoneCall,
   Home,
   ShieldCheck,
   UserCheck,
@@ -44,6 +44,23 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAdminPanel,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || document.querySelector('dialog[open]')) {
+          return;
+        }
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
 
   const navItems: { id: PageType; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Trang chủ', icon: <Home className="w-4 h-4" /> },
@@ -58,70 +75,62 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shadow-xs">
-      {/* Institutional Top Utility Ribbon */}
-      <div className="bg-slate-900 text-slate-300 text-xs px-4 sm:px-8 py-1.5 flex items-center justify-between border-b border-slate-800">
-        <div className="flex items-center gap-3 truncate">
-          <span className="font-semibold text-amber-400">NCKH KHGD 2025-2026</span>
-          <span className="text-slate-600">|</span>
-          <span className="truncate">Hạn nộp báo cáo NCKH cấp Trường: 20/05/2026</span>
+      <a
+        href="#main-content"
+        className="visually-hidden fixed top-2 left-2 z-50 px-4 py-2 bg-indigo-950 text-white text-sm font-semibold rounded-lg shadow-lg"
+      >
+        Chuyển đến nội dung chính
+      </a>
+
+      {/* Non-Official Personal Project Notice Ribbon */}
+      <div className="bg-slate-900 text-slate-200 text-xs px-4 sm:px-8 py-1.5 flex items-center justify-between gap-4 border-b border-slate-800">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="font-semibold text-amber-400 shrink-0">DỰ ÁN CÁ NHÂN THỬ NGHIỆM</span>
+          <span className="text-slate-600 shrink-0" aria-hidden="true">|</span>
+          <span className="truncate">Không phải website chính thức của Khoa KHGD / HCMUE</span>
         </div>
-        <div className="hidden md:flex items-center gap-4 text-slate-400 shrink-0">
-          <span>Hotline hỗ trợ SV: (024) 3754.7892</span>
-          <span>·</span>
-          <span>Email: khgd.nckh@edu-univ.vn</span>
+        <div className="hidden md:flex items-center gap-3 text-slate-400 shrink-0">
+          <span>Dữ liệu công khai là mẫu minh họa</span>
+          <span aria-hidden="true">·</span>
+          <span>Khảo sát yêu cầu đăng nhập OTP</span>
         </div>
       </div>
 
       {/* Main Top Bar: 3-Zone Contract */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-6 h-18">
+        <div className="flex items-center justify-between gap-4 h-18">
           {/* Zone 1: Brand Wordmark */}
           <button
+            type="button"
             onClick={() => onNavigate('home')}
-            className="flex items-center gap-3 text-left group shrink-0 focus-visible:outline-none"
+            className="flex items-center gap-3 text-left group shrink-0 rounded-lg"
           >
             <div className="w-10 h-10 rounded-lg bg-indigo-950 flex items-center justify-center text-amber-400 shadow-xs group-hover:bg-indigo-900 transition-colors shrink-0">
-              <GraduationCap className="w-6 h-6" />
+              <GraduationCap className="w-6 h-6" aria-hidden="true" />
             </div>
             <div>
               <div className="text-base font-bold text-slate-900 tracking-tight leading-tight group-hover:text-indigo-950 transition-colors whitespace-nowrap">
                 KHOA KHOA HỌC GIÁO DỤC
               </div>
-              <div className="text-xs text-slate-500 font-medium tracking-wide whitespace-nowrap">
-                CỔNG THÔNG TIN NCKH SINH VIÊN
+              <div className="text-[11px] text-slate-500 font-medium tracking-wide whitespace-nowrap">
+                CỔNG NCKH MẪU (DỰ ÁN CÁ NHÂN)
               </div>
             </div>
           </button>
 
-          {/* Zone 2: Navigation Links (Desktop) */}
-          <nav className="hidden xl:flex items-center gap-1 shrink-0 overflow-x-auto py-1">
-            {navItems.map((item) => {
-              const isActive = currentPage === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onNavigate(item.id)}
-                  className={`px-3 py-2 text-sm font-medium rounded-md transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                    isActive
-                      ? 'text-indigo-950 bg-indigo-50 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Primary Actions (Search & Quick Action) */}
+          {/* Zone 3: Primary Actions (Search & Auth/Quick Action) */}
           <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={onOpenQuickSearch}
               className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1.5 text-xs font-medium border border-slate-200"
-              title="Tìm kiếm đề tài, văn bản"
+              aria-label="Tìm kiếm đề tài, văn bản (Ctrl K)"
             >
-              <Search className="w-4 h-4 text-slate-500" />
+              <Search className="w-4 h-4 text-slate-500" aria-hidden="true" />
               <span className="hidden sm:inline">Tìm kiếm</span>
+              <kbd className="hidden md:inline-block ml-0.5 px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 text-slate-500 border border-slate-200 rounded">
+                Ctrl K
+              </kbd>
             </button>
 
             {onOpenOtpLogin && (
@@ -181,17 +190,19 @@ export const Header: React.FC<HeaderProps> = ({
 
             {onOpenAuthTestHarness && (
               <button
+                type="button"
                 onClick={onOpenAuthTestHarness}
                 className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-bold text-indigo-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs shrink-0"
-                title="Mở bảng kiểm thử xác thực sinh viên HCMUE"
+                title="Mở bảng kiểm thử xác thực (chỉ DEV)"
               >
-                <ShieldCheck className="w-4 h-4 text-indigo-950" />
+                <ShieldCheck className="w-4 h-4 text-indigo-950" aria-hidden="true" />
                 <span className="hidden sm:inline">Test Xác Thực SV</span>
                 <span className="sm:hidden">Test SV</span>
               </button>
             )}
 
             <button
+              type="button"
               onClick={onOpenNewSurveyModal}
               className="px-3.5 py-2 text-xs font-medium text-white bg-indigo-950 hover:bg-indigo-900 rounded-lg transition-colors whitespace-nowrap shadow-xs"
             >
@@ -200,56 +211,77 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Mobile Menu Toggle */}
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="xl:hidden p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
-              aria-label="Mở menu"
+              ref={menuButtonRef}
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+              aria-label={mobileMenuOpen ? 'Đóng menu' : 'Mở menu'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-menu"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? (
+                <X className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Menu className="w-5 h-5" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Secondary desktop sub-navigation for medium screens (between 1024px and 1280px) */}
-      <div className="hidden lg:flex xl:hidden border-t border-slate-100 bg-slate-50/70 px-6 py-2 overflow-x-auto gap-2">
-        {navItems.map((item) => {
-          const isActive = currentPage === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onNavigate(item.id)}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-all whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'text-indigo-950 bg-white shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Full-width Desktop Primary Navigation Row (prevents clipping of 8 items at >= 1024px) */}
+      <nav aria-label="Chính" className="hidden lg:block border-t border-slate-100 bg-slate-50/70">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-1 overflow-x-auto py-1.5">
+          {navItems.map((item) => {
+            const isActive = currentPage === item.id;
+            return (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => onNavigate(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 border-b-2 ${
+                  isActive
+                    ? 'text-indigo-950 bg-white shadow-xs font-semibold border-indigo-900'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/70 border-transparent'
+                }`}
+              >
+                <span className={isActive ? 'text-indigo-900' : 'text-slate-400'} aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Mobile Menu Drawer */}
       {mobileMenuOpen && (
-        <div className="xl:hidden border-t border-slate-200 bg-white shadow-lg animate-in fade-in slide-in-from-top-2">
+        <nav
+          id="mobile-nav-menu"
+          aria-label="Di động"
+          className="lg:hidden border-t border-slate-200 bg-white shadow-lg"
+        >
           <div className="max-w-7xl mx-auto px-4 py-4 space-y-1">
             {navItems.map((item) => {
               const isActive = currentPage === item.id;
               return (
                 <button
+                  type="button"
                   key={item.id}
                   onClick={() => {
                     onNavigate(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-left transition-colors ${
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-left transition-colors border-l-4 ${
                     isActive
-                      ? 'bg-indigo-50 text-indigo-950 font-semibold'
-                      : 'text-slate-700 hover:bg-slate-50'
+                      ? 'bg-indigo-50 text-indigo-950 font-semibold border-indigo-900'
+                      : 'text-slate-700 hover:bg-slate-50 border-transparent'
                   }`}
                 >
-                  <span className={isActive ? 'text-indigo-950' : 'text-slate-400'}>
+                  <span className={isActive ? 'text-indigo-950' : 'text-slate-400'} aria-hidden="true">
                     {item.icon}
                   </span>
                   <span>{item.label}</span>
@@ -318,19 +350,20 @@ export const Header: React.FC<HeaderProps> = ({
             {onOpenAuthTestHarness && (
               <div className="pt-2 border-t border-slate-100">
                 <button
+                  type="button"
                   onClick={() => {
                     onOpenAuthTestHarness();
                     setMobileMenuOpen(false);
                   }}
                   className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-lg text-indigo-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-xs"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Mở Bảng Test Xác Thực SV (Option A, B, C, E)</span>
+                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>Mở Bảng Test Xác Thực SV (DEV)</span>
                 </button>
               </div>
             )}
           </div>
-        </div>
+        </nav>
       )}
     </header>
   );
