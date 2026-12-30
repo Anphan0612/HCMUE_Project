@@ -4,9 +4,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.pricing.PricingConfigService;
+import vn.edu.hcmue.nckh.pricing.PricingQuote;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
+import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
 import vn.edu.hcmue.nckh.wallet.WalletService;
 
+import java.time.Instant;
 import java.util.List;
 
 @Service
@@ -14,10 +18,16 @@ public class SurveyService {
 
     private final SurveyRepository surveyRepository;
     private final WalletService walletService;
+    private final PricingConfigService pricingConfigService;
 
-    public SurveyService(SurveyRepository surveyRepository, WalletService walletService) {
+    public SurveyService(
+            SurveyRepository surveyRepository,
+            WalletService walletService,
+            PricingConfigService pricingConfigService
+    ) {
         this.surveyRepository = surveyRepository;
         this.walletService = walletService;
+        this.pricingConfigService = pricingConfigService;
     }
 
     public List<Survey> getActiveSurveys() {
@@ -35,28 +45,17 @@ public class SurveyService {
 
     @Transactional
     public Survey createSurvey(Long creatorId, CreateSurveyRequest request) {
-        // 1. Tính giá P và thưởng R theo bảng giá PRD mục 5.2
-        int minutes = request.durationMinutes();
-        long pricePerResponse;
-        long rewardPerResponse;
-
-        if (minutes <= 5) {
-            pricePerResponse = 5000L;
-            rewardPerResponse = 3000L;
-        } else if (minutes <= 10) {
-            pricePerResponse = 10000L;
-            rewardPerResponse = 6000L;
-        } else {
-            pricePerResponse = 20000L;
-            rewardPerResponse = 12000L;
-        }
-
-        long totalBudget = pricePerResponse * request.targetResponses();
+        // 1. Báo giá theo cấu hình bảng giá hiện hành (số nguyên VND, chặn >20 phút trước khi giữ tiền)
+        PricingQuote quote = pricingConfigService.quoteForActiveConfig(
+                request.durationMinutes(),
+                request.targetResponses()
+        );
 
         // 2. Tạm giữ ngân sách qua WalletService (Escrow)
-        walletService.holdBudget(creatorId, totalBudget, request.title());
+        walletService.holdBudget(creatorId, quote.totalBudget(), request.title());
 
-        // 3. Khởi tạo và lưu khảo sát
+        // 3. Khởi tạo và lưu khảo sát kèm snapshot giá bất biến
+        Instant snapshotAt = Instant.now();
         Survey survey = new Survey();
         survey.setCreatorId(creatorId);
         survey.setTitle(request.title());
@@ -65,9 +64,15 @@ public class SurveyService {
         survey.setDurationMinutes(request.durationMinutes());
         survey.setTargetResponses(request.targetResponses());
         survey.setCurrentResponses(0);
-        survey.setPricePerResponse(pricePerResponse);
-        survey.setRewardPerResponse(rewardPerResponse);
-        survey.setTotalBudget(totalBudget);
+        survey.setPricePerResponse(quote.pricePerResponse());
+        survey.setRewardPerResponse(quote.rewardPerResponse());
+        survey.setPlatformFeePerResponse(quote.platformFeePerResponse());
+        survey.setTotalBudget(quote.totalBudget());
+        survey.setPricingConfigId(quote.pricingConfigId());
+        survey.setPricingConfigVersion(quote.pricingConfigVersion());
+        survey.setPricingTier(quote.tier().name());
+        survey.setRewardRateBpsSnapshot(quote.rewardRateBps());
+        survey.setPricingSnapshotAt(snapshotAt);
         survey.setStatus("ACTIVE");
         survey.setTargetFaculty(request.targetFaculty());
         survey.setTargetBatch(request.targetBatch());
