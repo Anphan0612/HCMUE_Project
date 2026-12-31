@@ -8,10 +8,25 @@ import {
   Send,
   UserCheck,
   Lock,
-  LogIn
+  LogIn,
+  ExternalLink,
+  Pencil,
+  Ban,
+  RefreshCw,
 } from 'lucide-react';
-import { ResearchSurvey, SurveyQuestion } from '../types';
+import { ResearchSurvey } from '../types';
 import { AuthSessionUser } from '../services/auth/authApi';
+import {
+  SurveyDraftModal,
+  type SurveyDraftModalMode,
+} from '../components/SurveyDraftModal';
+import {
+  cancelSurvey,
+  fetchMySurveys,
+  type BackendSurvey,
+  type SurveyStatus,
+} from '../services/survey/surveyApi';
+import { formatVnd } from '../services/survey/surveyValidation';
 
 interface SurveysPageProps {
   surveys: ResearchSurvey[];
@@ -24,9 +39,19 @@ interface SurveysPageProps {
   onRequireAdminMfa?: () => void;
 }
 
+const STATUS_BADGES: Record<SurveyStatus, { label: string; className: string }> = {
+  DRAFT: { label: 'Bản nháp', className: 'bg-slate-100 text-slate-800 border-slate-300' },
+  PENDING_APPROVAL: { label: 'Chờ duyệt', className: 'bg-amber-50 text-amber-900 border-amber-300' },
+  ACTIVE: { label: 'Đang mở', className: 'bg-emerald-50 text-emerald-900 border-emerald-300' },
+  PAUSED: { label: 'Tạm dừng', className: 'bg-sky-50 text-sky-900 border-sky-300' },
+  COMPLETED: { label: 'Hoàn thành', className: 'bg-indigo-50 text-indigo-900 border-indigo-200' },
+  CLOSED: { label: 'Đã đóng', className: 'bg-slate-200 text-slate-700 border-slate-300' },
+  REJECTED: { label: 'Bị từ chối', className: 'bg-rose-50 text-rose-900 border-rose-300' },
+  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-600 border-slate-300' },
+};
+
 export const SurveysPage: React.FC<SurveysPageProps> = ({
   surveys,
-  onAddSurvey,
   onAnswerSurvey,
   isCreateModalOpen = false,
   setIsCreateModalOpen,
@@ -54,6 +79,15 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     [setIsCreateModalOpen]
   );
 
+  // Backend-backed creator drafts & pending-approval surveys (S3-03)
+  const [mySurveys, setMySurveys] = useState<BackendSurvey[]>([]);
+  const [mySurveysLoading, setMySurveysLoading] = useState(false);
+  const [mySurveysError, setMySurveysError] = useState<string | null>(null);
+  const [mySurveysNotice, setMySurveysNotice] = useState<string | null>(null);
+  const [draftModalMode, setDraftModalMode] = useState<SurveyDraftModalMode>('create');
+  const [draftModalSurvey, setDraftModalSurvey] = useState<BackendSurvey | null>(null);
+  const [cancellingSurveyId, setCancellingSurveyId] = useState<number | null>(null);
+
   const isPendingAdminMfa = Boolean(sessionUser?.role === 'ADMIN' && !sessionUser.mfaVerified);
   const isAuthenticated = Boolean(sessionUser && !isPendingAdminMfa);
 
@@ -66,63 +100,41 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   };
 
   const fillDialogRef = useRef<HTMLDialogElement>(null);
-  const createDialogRef = useRef<HTMLDialogElement>(null);
-  const createTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fillTitleId = useId();
-  const createTitleId = useId();
-  const newTitleId = useId();
-  const newTeamId = useId();
-  const newLeaderId = useId();
-  const newAdvisorId = useId();
-  const newCategoryId = useId();
-  const newTargetResponsesId = useId();
-  const newDeadlineId = useId();
-  const newAudienceId = useId();
-  const newDescriptionId = useId();
 
-  // Form state for creating a new survey
-  const [newTitle, setNewTitle] = useState('');
-  const [newTeamName, setNewTeamName] = useState('');
-  const [newAdvisor, setNewAdvisor] = useState('');
-  const [newStudentLeader, setNewStudentLeader] = useState('');
-  const [newTargetAudience, setNewTargetAudience] = useState('');
-  const [newDescription, setNewDescription] = useState('');
-  const [newTargetResponses, setNewTargetResponses] = useState(200);
-  const [newDeadline, setNewDeadline] = useState('30/06/2026');
-  const [newCategory, setNewCategory] = useState('Phương pháp dạy học');
-  const [createSuccess, setCreateSuccess] = useState(false);
-
-  const clearCreateTimer = useCallback(() => {
-    if (createTimerRef.current !== null) {
-      clearTimeout(createTimerRef.current);
-      createTimerRef.current = null;
+  const loadMySurveys = useCallback(async () => {
+    if (!isAuthenticated) {
+      setMySurveys([]);
+      setMySurveysError(null);
+      return;
     }
-  }, []);
+    setMySurveysLoading(true);
+    setMySurveysError(null);
+    try {
+      const list = await fetchMySurveys();
+      setMySurveys(list);
+    } catch (err) {
+      setMySurveysError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát của bạn.');
+    } finally {
+      setMySurveysLoading(false);
+    }
+  }, [isAuthenticated]);
 
-  const resetCreateForm = useCallback(() => {
-    setNewTitle('');
-    setNewTeamName('');
-    setNewAdvisor('');
-    setNewStudentLeader('');
-    setNewTargetAudience('');
-    setNewDescription('');
-    setNewTargetResponses(200);
-    setNewDeadline('30/06/2026');
-    setNewCategory('Phương pháp dạy học');
-  }, []);
-
-  useEffect(() => clearCreateTimer, [clearCreateTimer]);
+  useEffect(() => {
+    void loadMySurveys();
+  }, [loadMySurveys]);
 
   // Close survey modals immediately if user loses session / logs out
   useEffect(() => {
     if (!isAuthenticated) {
-      clearCreateTimer();
       setActiveSurveyToFill(null);
+      setMySurveys([]);
+      setDraftModalSurvey(null);
       if (showCreateModal) {
         setShowCreateModal(false);
       }
     }
-  }, [isAuthenticated, showCreateModal, clearCreateTimer, setShowCreateModal]);
+  }, [isAuthenticated, showCreateModal, setShowCreateModal]);
 
   // Sync native <dialog> for filling surveys
   useEffect(() => {
@@ -135,17 +147,6 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       dialog.close();
     }
   }, [activeSurveyToFill, isAuthenticated]);
-
-  // Sync native <dialog> for creating surveys
-  useEffect(() => {
-    const dialog = createDialogRef.current;
-    if (!dialog) return;
-    if (showCreateModal && isAuthenticated) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [showCreateModal, isAuthenticated]);
 
   const categories = [
     { id: 'all', label: 'Tất cả lĩnh vực' },
@@ -165,9 +166,44 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       requestSurveyAuth();
       return;
     }
-    clearCreateTimer();
-    setCreateSuccess(false);
+    setMySurveysNotice(null);
+    setDraftModalMode('create');
+    setDraftModalSurvey(null);
     setShowCreateModal(true);
+  };
+
+  const handleEditDraft = (survey: BackendSurvey) => {
+    setMySurveysNotice(null);
+    setDraftModalMode('edit');
+    setDraftModalSurvey(survey);
+    setShowCreateModal(true);
+  };
+
+  const handleSubmitDraft = (survey: BackendSurvey) => {
+    setMySurveysNotice(null);
+    setDraftModalMode('submit');
+    setDraftModalSurvey(survey);
+    setShowCreateModal(true);
+  };
+
+  const handleCancelSurvey = async (survey: BackendSurvey) => {
+    setMySurveysError(null);
+    setMySurveysNotice(null);
+    setCancellingSurveyId(survey.id);
+    try {
+      const result = await cancelSurvey(survey.id);
+      setMySurveysNotice(result.message);
+      await loadMySurveys();
+    } catch (err) {
+      setMySurveysError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
+    } finally {
+      setCancellingSurveyId(null);
+    }
+  };
+
+  const handleDraftSaved = (_survey: BackendSurvey, message: string) => {
+    setMySurveysNotice(message);
+    void loadMySurveys();
   };
 
   const handleStartSurvey = (survey: ResearchSurvey) => {
@@ -215,65 +251,6 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     setSubmissionSuccess(true);
   };
 
-  const handleCreateSurveySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAuthenticated) {
-      setShowCreateModal(false);
-      requestSurveyAuth();
-      return;
-    }
-    if (!newTitle.trim() || !newTeamName.trim()) return;
-
-    const defaultQuestions: SurveyQuestion[] = [
-      {
-        id: 'q1',
-        title: 'Bạn đang là sinh viên khóa nào thuộc trường?',
-        type: 'single',
-        options: ['K71', 'K72', 'K73', 'K74'],
-        required: true,
-      },
-      {
-        id: 'q2',
-        title: 'Mức độ bạn quan tâm đến nội dung đề tài này?',
-        type: 'scale',
-        options: ['1 - Không quan tâm', '2 - Ít quan tâm', '3 - Bình thường', '4 - Quan tâm', '5 - Rất quan tâm'],
-        required: true,
-      },
-      {
-        id: 'q3',
-        title: 'Ý kiến đóng góp hoặc đề xuất thực tiễn của bạn cho nhóm nghiên cứu:',
-        type: 'text',
-        required: false,
-      },
-    ];
-
-    const survey: ResearchSurvey = {
-      id: `sur-${Date.now()}`,
-      title: newTitle.trim(),
-      teamName: newTeamName.trim(),
-      facultyAdvisor: newAdvisor.trim() || 'Cố vấn mẫu',
-      studentLeader: newStudentLeader.trim() || 'Đại diện nhóm mẫu',
-      email: sessionUser?.email || 'demo-survey@example.invalid',
-      targetAudience: newTargetAudience.trim() || 'Toàn thể sinh viên và giảng viên',
-      description: newDescription.trim(),
-      currentResponses: 0,
-      targetResponses: Number(newTargetResponses) || 200,
-      deadline: newDeadline.trim(),
-      category: newCategory,
-      questions: defaultQuestions,
-    };
-
-    onAddSurvey(survey);
-    setCreateSuccess(true);
-    clearCreateTimer();
-    createTimerRef.current = setTimeout(() => {
-      createTimerRef.current = null;
-      setCreateSuccess(false);
-      setShowCreateModal(false);
-      resetCreateForm();
-    }, 1200);
-  };
-
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Header Banner */}
@@ -311,7 +288,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           <div className="flex items-start gap-2">
             <UserCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Đang đăng nhập bằng <strong>{sessionUser?.email}</strong>. Chế độ khảo sát hiện tại là giao diện mô phỏng dữ liệu mẫu (lưu trữ/escrow backend đầy đủ sẽ hoàn thiện ở Sprint 3–4).
+              Đang đăng nhập bằng <strong>{sessionUser?.email}</strong>. Bạn có thể tạo/sửa bản nháp, xem báo giá và gửi duyệt thật ở mục <strong>Khảo sát của tôi</strong> bên dưới (chế độ <code>SIMULATED</code>; danh sách khảo sát công khai mẫu vẫn dùng dữ liệu demo cho tới Sprint 3–4).
             </span>
           </div>
         </div>
@@ -349,6 +326,146 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
             <span>Đăng nhập OTP Sinh viên</span>
           </button>
         </div>
+      )}
+
+      {/* Authenticated Creator Surveys Section (S3-03 Backend Draft/Quote/Submit) */}
+      {isAuthenticated && (
+        <section
+          aria-label="Khảo sát của tôi"
+          className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Khảo sát của tôi (Bản nháp &amp; Chờ duyệt)
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Chỉ chủ sở hữu được chỉnh sửa bản nháp. Khảo sát mới không tự công khai và chưa tạm giữ tiền cho tới khi quản trị viên duyệt (S3-04).
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadMySurveys()}
+                disabled={mySurveysLoading}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${mySurveysLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Làm mới</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                className="px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Tạo bản nháp</span>
+              </button>
+            </div>
+          </div>
+
+          {mySurveysNotice && (
+            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950">
+              {mySurveysNotice}
+            </div>
+          )}
+
+          {mySurveysError && (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
+              {mySurveysError}
+            </div>
+          )}
+
+          {mySurveys.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-xs text-slate-600">
+              {mySurveysLoading
+                ? 'Đang tải danh sách khảo sát của bạn...'
+                : 'Bạn chưa có bản nháp hoặc khảo sát nào trên hệ thống. Nhấn "Tạo bản nháp" để bắt đầu và xem báo giá.'}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+              {mySurveys.map((item) => {
+                const badge = STATUS_BADGES[item.status] ?? {
+                  label: item.status,
+                  className: 'bg-slate-100 text-slate-800 border-slate-300',
+                };
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full border font-semibold text-[11px] ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                        {item.pricingTier && (
+                          <span className="font-mono text-[11px] bg-indigo-50 text-indigo-900 border border-indigo-200 px-2 py-0.5 rounded">
+                            Bậc {item.pricingTier} • v{item.pricingConfigVersion ?? '?'}
+                          </span>
+                        )}
+                        <span className="font-mono text-[11px] text-slate-500">#{item.id}</span>
+                      </div>
+                      <h3 className="text-sm font-bold text-slate-900 break-words">
+                        {item.title}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 tabular-nums">
+                        <span>{item.durationMinutes} phút × {item.targetResponses} mẫu</span>
+                        <span>
+                          Số tiền cần giữ:{' '}
+                          <strong className="font-mono text-slate-900">{formatVnd(item.totalBudget)}</strong>
+                        </span>
+                        <a
+                          href={item.externalFormUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-indigo-700 hover:underline"
+                        >
+                          <span>Mở form ngoài</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {item.status === 'DRAFT' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleEditDraft(item)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 font-medium inline-flex items-center gap-1.5"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Sửa nháp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSubmitDraft(item)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Báo giá &amp; Gửi duyệt</span>
+                          </button>
+                        </>
+                      )}
+                      {(item.status === 'DRAFT' || item.status === 'PENDING_APPROVAL') && (
+                        <button
+                          type="button"
+                          disabled={cancellingSurveyId === item.id}
+                          onClick={() => void handleCancelSurvey(item)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{cancellingSurveyId === item.id ? 'Đang hủy...' : 'Hủy'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Filter Tabs */}
@@ -652,212 +769,22 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         )}
       </dialog>
 
-      {/* Native <dialog>: Create New Survey Modal */}
-      <dialog
-        ref={createDialogRef}
-        aria-labelledby={createTitleId}
-        onCancel={(e) => {
-          e.preventDefault();
-          clearCreateTimer();
-          setShowCreateModal(false);
-        }}
+      {/* Backend-backed Survey Draft, Quote Confirmation & Submit-for-Approval Modal (S3-03) */}
+      <SurveyDraftModal
+        isOpen={showCreateModal && isAuthenticated}
+        mode={draftModalMode}
+        initialSurvey={draftModalSurvey}
         onClose={() => {
-          clearCreateTimer();
           setShowCreateModal(false);
+          setDraftModalSurvey(null);
         }}
-        className="app-dialog m-auto bg-white rounded-2xl max-w-lg w-[calc(100%-2rem)] max-h-[90vh] overflow-hidden shadow-2xl border border-slate-200 p-0"
-      >
-        <div className="flex flex-col max-h-[90vh]">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0 gap-3">
-            <h2 id={createTitleId} className="flex items-center gap-2 text-slate-900 font-bold text-base">
-              <PlusCircle className="w-5 h-5 text-indigo-900" aria-hidden="true" />
-              <span>Đăng Bài Khảo Sát Cho Nhóm NCKH</span>
-            </h2>
-            <button
-              type="button"
-              aria-label="Đóng biểu mẫu đăng khảo sát"
-              onClick={() => {
-                clearCreateTimer();
-                setShowCreateModal(false);
-              }}
-              className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-100"
-            >
-              <X className="w-5 h-5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="p-6 overflow-y-auto">
-            {createSuccess ? (
-              <div role="status" className="py-8 text-center space-y-3">
-                <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" aria-hidden="true" />
-                <h3 className="text-base font-bold text-slate-900">Đã thêm khảo sát mẫu!</h3>
-                <p className="text-xs text-slate-600">
-                  Bảng hỏi đã được thêm tạm thời vào danh sách giao diện để kiểm thử.
-                </p>
-              </div>
-            ) : (
-              <form onSubmit={handleCreateSurveySubmit} className="space-y-4 text-xs">
-                <div>
-                  <label htmlFor={newTitleId} className="block font-medium text-slate-700 mb-1">
-                    Tên đề tài / Tiêu đề khảo sát *
-                  </label>
-                  <input
-                    id={newTitleId}
-                    type="text"
-                    required
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="VD: Khảo sát thói quen tự học và kỹ năng công nghệ của sinh viên"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor={newTeamId} className="block font-medium text-slate-700 mb-1">
-                      Tên nhóm NCKH *
-                    </label>
-                    <input
-                      id={newTeamId}
-                      type="text"
-                      required
-                      value={newTeamName}
-                      onChange={(e) => setNewTeamName(e.target.value)}
-                      placeholder="Nhóm NCKH mẫu 1"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor={newLeaderId} className="block font-medium text-slate-700 mb-1">
-                      Chủ nhiệm đề tài
-                    </label>
-                    <input
-                      id={newLeaderId}
-                      type="text"
-                      value={newStudentLeader}
-                      onChange={(e) => setNewStudentLeader(e.target.value)}
-                      placeholder="Nguyễn Văn A"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor={newAdvisorId} className="block font-medium text-slate-700 mb-1">
-                      Giảng viên hướng dẫn
-                    </label>
-                    <input
-                      id={newAdvisorId}
-                      type="text"
-                      value={newAdvisor}
-                      onChange={(e) => setNewAdvisor(e.target.value)}
-                      placeholder="Cố vấn hướng dẫn mẫu"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor={newCategoryId} className="block font-medium text-slate-700 mb-1">
-                      Lĩnh vực nghiên cứu
-                    </label>
-                    <select
-                      id={newCategoryId}
-                      value={newCategory}
-                      onChange={(e) => setNewCategory(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    >
-                      <option value="Phương pháp dạy học">Phương pháp dạy học</option>
-                      <option value="Công nghệ giáo dục">Công nghệ giáo dục &amp; AI</option>
-                      <option value="Tâm lý học đường">Tâm lý học đường</option>
-                      <option value="Quản lý giáo dục">Quản lý &amp; Đo lường</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor={newTargetResponsesId} className="block font-medium text-slate-700 mb-1">
-                      Số lượng mẫu mong muốn
-                    </label>
-                    <input
-                      id={newTargetResponsesId}
-                      type="number"
-                      min="10"
-                      max="1000"
-                      value={newTargetResponses}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setNewTargetResponses(raw === '' ? 10 : Number(raw));
-                      }}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor={newDeadlineId} className="block font-medium text-slate-700 mb-1">
-                      Hạn chót thu thập
-                    </label>
-                    <input
-                      id={newDeadlineId}
-                      type="text"
-                      value={newDeadline}
-                      onChange={(e) => setNewDeadline(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor={newAudienceId} className="block font-medium text-slate-700 mb-1">
-                    Đối tượng khảo sát
-                  </label>
-                  <input
-                    id={newAudienceId}
-                    type="text"
-                    value={newTargetAudience}
-                    onChange={(e) => setNewTargetAudience(e.target.value)}
-                    placeholder="Sinh viên năm 1 - 4..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor={newDescriptionId} className="block font-medium text-slate-700 mb-1">
-                    Mục đích &amp; Tóm tắt khảo sát *
-                  </label>
-                  <textarea
-                    id={newDescriptionId}
-                    required
-                    rows={3}
-                    value={newDescription}
-                    onChange={(e) => setNewDescription(e.target.value)}
-                    placeholder="Mô tả mục tiêu nghiên cứu và ý nghĩa của việc thu thập dữ liệu..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
-                  />
-                </div>
-
-                <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearCreateTimer();
-                      setShowCreateModal(false);
-                    }}
-                    className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg"
-                  >
-                    Hủy bỏ
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 bg-indigo-950 hover:bg-indigo-900 text-white font-medium rounded-lg shadow-xs"
-                  >
-                    Đăng Khảo Sát (Mô phỏng)
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      </dialog>
+        onSaved={handleDraftSaved}
+        onSessionExpired={() => {
+          setShowCreateModal(false);
+          setDraftModalSurvey(null);
+          requestSurveyAuth();
+        }}
+      />
     </div>
   );
 };

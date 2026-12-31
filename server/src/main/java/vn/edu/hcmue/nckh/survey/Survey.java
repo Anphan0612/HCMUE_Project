@@ -15,11 +15,20 @@ public class Survey {
     @Column(nullable = false)
     private Long creatorId;
 
+    @Column(name = "research_group_id")
+    private Long researchGroupId;
+
     @Column(nullable = false, length = 500)
     private String title;
 
     @Column(columnDefinition = "TEXT")
     private String description;
+
+    @Column(name = "research_purpose", columnDefinition = "TEXT")
+    private String researchPurpose;
+
+    @Column(name = "consent_text", columnDefinition = "TEXT")
+    private String consentText;
 
     @Column(nullable = false, length = 1000)
     private String externalFormUrl;
@@ -33,38 +42,62 @@ public class Survey {
     @Column(nullable = false)
     private Integer currentResponses = 0;
 
-    @Column(nullable = false, updatable = false)
+    // Editable only while status = 'DRAFT'; locked unconditionally by DB trigger trg_surveys_immutable_pricing_after_draft
+    @Column(nullable = false)
     private Long pricePerResponse; // P
 
-    @Column(nullable = false, updatable = false)
+    @Column(nullable = false)
     private Long rewardPerResponse; // R
 
-    @Column(name = "platform_fee_per_response", updatable = false)
+    @Column(name = "platform_fee_per_response")
     private Long platformFeePerResponse; // F = P - R
 
-    @Column(nullable = false, updatable = false)
+    @Column(nullable = false)
     private Long totalBudget;
 
-    @Column(name = "pricing_config_id", updatable = false)
+    @Column(name = "pricing_config_id")
     private Long pricingConfigId;
 
-    @Column(name = "pricing_config_version", updatable = false)
+    @Column(name = "pricing_config_version")
     private Integer pricingConfigVersion;
 
-    @Column(name = "pricing_tier", length = 8, updatable = false)
+    @Column(name = "pricing_tier", length = 8)
     private String pricingTier;
 
-    @Column(name = "reward_rate_bps_snapshot", updatable = false)
+    @Column(name = "reward_rate_bps_snapshot")
     private Integer rewardRateBpsSnapshot;
 
-    @Column(name = "pricing_snapshot_at", updatable = false)
+    @Column(name = "pricing_snapshot_at")
     private Instant pricingSnapshotAt;
 
     @Column(nullable = false)
-    private String status = "ACTIVE"; // ACTIVE, PAUSED, COMPLETED, CLOSED
+    private String status = "DRAFT"; // DRAFT, PENDING_APPROVAL, ACTIVE, PAUSED, COMPLETED, CLOSED, REJECTED, CANCELLED
 
     private String targetFaculty;
+
+    @Column(name = "target_major", length = 255)
+    private String targetMajor;
+
+    @Column(name = "target_academic_year")
+    private Integer targetAcademicYear;
+
     private Integer targetBatch;
+
+    @Column(name = "deadline_at")
+    private Instant deadlineAt;
+
+    @Column(name = "submitted_at")
+    private Instant submittedAt;
+
+    @Column(name = "quote_confirmed_at")
+    private Instant quoteConfirmedAt;
+
+    @Column(name = "quote_confirmed_budget_vnd")
+    private Long quoteConfirmedBudgetVnd;
+
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
     @JsonIgnore
     private String secretCompletionCode;
 
@@ -80,10 +113,16 @@ public class Survey {
     public void setId(Long id) { this.id = id; }
     public Long getCreatorId() { return creatorId; }
     public void setCreatorId(Long creatorId) { this.creatorId = creatorId; }
+    public Long getResearchGroupId() { return researchGroupId; }
+    public void setResearchGroupId(Long researchGroupId) { this.researchGroupId = researchGroupId; }
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
+    public String getResearchPurpose() { return researchPurpose; }
+    public void setResearchPurpose(String researchPurpose) { this.researchPurpose = researchPurpose; }
+    public String getConsentText() { return consentText; }
+    public void setConsentText(String consentText) { this.consentText = consentText; }
     public String getExternalFormUrl() { return externalFormUrl; }
     public void setExternalFormUrl(String externalFormUrl) { this.externalFormUrl = externalFormUrl; }
     public Integer getDurationMinutes() { return durationMinutes; }
@@ -114,8 +153,22 @@ public class Survey {
     public void setStatus(String status) { this.status = status; }
     public String getTargetFaculty() { return targetFaculty; }
     public void setTargetFaculty(String targetFaculty) { this.targetFaculty = targetFaculty; }
+    public String getTargetMajor() { return targetMajor; }
+    public void setTargetMajor(String targetMajor) { this.targetMajor = targetMajor; }
+    public Integer getTargetAcademicYear() { return targetAcademicYear; }
+    public void setTargetAcademicYear(Integer targetAcademicYear) { this.targetAcademicYear = targetAcademicYear; }
     public Integer getTargetBatch() { return targetBatch; }
     public void setTargetBatch(Integer targetBatch) { this.targetBatch = targetBatch; }
+    public Instant getDeadlineAt() { return deadlineAt; }
+    public void setDeadlineAt(Instant deadlineAt) { this.deadlineAt = deadlineAt; }
+    public Instant getSubmittedAt() { return submittedAt; }
+    public void setSubmittedAt(Instant submittedAt) { this.submittedAt = submittedAt; }
+    public Instant getQuoteConfirmedAt() { return quoteConfirmedAt; }
+    public void setQuoteConfirmedAt(Instant quoteConfirmedAt) { this.quoteConfirmedAt = quoteConfirmedAt; }
+    public Long getQuoteConfirmedBudgetVnd() { return quoteConfirmedBudgetVnd; }
+    public void setQuoteConfirmedBudgetVnd(Long quoteConfirmedBudgetVnd) { this.quoteConfirmedBudgetVnd = quoteConfirmedBudgetVnd; }
+    public Instant getCancelledAt() { return cancelledAt; }
+    public void setCancelledAt(Instant cancelledAt) { this.cancelledAt = cancelledAt; }
     public String getSecretCompletionCode() { return secretCompletionCode; }
     public void setSecretCompletionCode(String secretCompletionCode) { this.secretCompletionCode = secretCompletionCode; }
     public Instant getCreatedAt() { return createdAt; }

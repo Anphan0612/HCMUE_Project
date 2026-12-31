@@ -1,6 +1,7 @@
 package vn.edu.hcmue.nckh.survey.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import vn.edu.hcmue.nckh.pricing.PricingEngine;
 import vn.edu.hcmue.nckh.survey.Survey;
 import java.time.Instant;
 
@@ -11,8 +12,11 @@ import java.time.Instant;
 public record SurveyResponse(
         Long id,
         Long creatorId,
+        Long researchGroupId,
         String title,
         String description,
+        String researchPurpose,
+        String consentText,
         String externalFormUrl,
         Integer durationMinutes,
         Integer targetResponses,
@@ -27,7 +31,15 @@ public record SurveyResponse(
         Instant pricingSnapshotAt,
         String status,
         String targetFaculty,
+        String targetMajor,
+        Integer targetAcademicYear,
         Integer targetBatch,
+        Instant deadlineAt,
+        Instant submittedAt,
+        Instant quoteConfirmedAt,
+        Long quoteConfirmedBudgetVnd,
+        Instant cancelledAt,
+        String releaseMode,
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String secretCompletionCode,
         Instant createdAt,
@@ -40,8 +52,11 @@ public record SurveyResponse(
         return new SurveyResponse(
                 survey.getId(),
                 survey.getCreatorId(),
+                survey.getResearchGroupId(),
                 survey.getTitle(),
                 survey.getDescription(),
+                survey.getResearchPurpose(),
+                survey.getConsentText(),
                 survey.getExternalFormUrl(),
                 survey.getDurationMinutes(),
                 survey.getTargetResponses(),
@@ -56,7 +71,15 @@ public record SurveyResponse(
                 survey.getPricingSnapshotAt(),
                 survey.getStatus(),
                 survey.getTargetFaculty(),
+                survey.getTargetMajor(),
+                survey.getTargetAcademicYear(),
                 survey.getTargetBatch(),
+                survey.getDeadlineAt(),
+                survey.getSubmittedAt(),
+                survey.getQuoteConfirmedAt(),
+                survey.getQuoteConfirmedBudgetVnd(),
+                survey.getCancelledAt(),
+                PricingEngine.RELEASE_MODE_SIMULATED,
                 includeSecretCode ? survey.getSecretCompletionCode() : null,
                 survey.getCreatedAt(),
                 survey.getUpdatedAt()
