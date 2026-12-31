@@ -34,6 +34,11 @@ public class WalletService {
     }
 
     @Transactional
+    public void rewardStudent(Long studentId, long rewardAmount, Long surveyId, String surveyTitle) {
+        ledgerService.rewardStudent(studentId, rewardAmount, surveyId, surveyTitle);
+    }
+
+    @Transactional
     public void requestWithdrawal(Long userId, long amount, String bankInfo, String idempotencyKey) {
         ledgerService.requestWithdrawal(userId, amount, bankInfo, idempotencyKey);
     }

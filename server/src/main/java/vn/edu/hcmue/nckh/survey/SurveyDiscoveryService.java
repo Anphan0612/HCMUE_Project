@@ -18,6 +18,7 @@ import vn.edu.hcmue.nckh.user.UserRepository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,9 +57,9 @@ public class SurveyDiscoveryService {
     );
 
     private static final String PG_NORMALIZE_FACULTY =
-            "LOWER(regexp_replace(btrim(normalize(s.target_faculty, NFC)), '[[:space:]]+', ' ', 'g'))";
+            "LOWER(btrim(regexp_replace(normalize(s.target_faculty, NFC), '[[:space:]]+', ' ', 'g')))";
     private static final String PG_NORMALIZE_MAJOR =
-            "LOWER(regexp_replace(btrim(normalize(s.target_major, NFC)), '[[:space:]]+', ' ', 'g'))";
+            "LOWER(btrim(regexp_replace(normalize(s.target_major, NFC), '[[:space:]]+', ' ', 'g')))";
 
     private final SurveyRepository surveyRepository;
     private final UserRepository userRepository;
@@ -107,11 +108,11 @@ public class SurveyDiscoveryService {
             String like = "%" + escapeLike(normalizeSearch(trimmedSearch)) + "%";
             where.append("""
                      AND (
-                         LOWER(s.title) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(s.description, '')) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(rg.name, '')) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(s.target_major, '')) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(s.target_faculty, '')) LIKE ? ESCAPE '\\'
+                         LOWER(normalize(s.title, NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(s.description, ''), NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(rg.name, ''), NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(s.target_major, ''), NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(s.target_faculty, ''), NFC)) LIKE ? ESCAPE '\\'
                      )""");
             params.add(like);
             params.add(like);
@@ -164,7 +165,6 @@ public class SurveyDiscoveryService {
                 """
                 SELECT COUNT(*)
                 FROM surveys s
-                JOIN users creator ON creator.id = s.creator_id
                 LEFT JOIN research_groups rg ON rg.id = s.research_group_id
                 """ + where,
                 Long.class,
@@ -279,10 +279,10 @@ public class SurveyDiscoveryService {
             String like = "%" + escapeLike(normalizeSearch(trimmedSearch)) + "%";
             where.append("""
                      AND (
-                         LOWER(s.title) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(rg.name, '')) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(s.target_major, '')) LIKE ? ESCAPE '\\'
-                         OR LOWER(COALESCE(s.target_faculty, '')) LIKE ? ESCAPE '\\'
+                         LOWER(normalize(s.title, NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(rg.name, ''), NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(s.target_major, ''), NFC)) LIKE ? ESCAPE '\\'
+                         OR LOWER(normalize(COALESCE(s.target_faculty, ''), NFC)) LIKE ? ESCAPE '\\'
                      )""");
             params.add(like);
             params.add(like);
@@ -362,9 +362,11 @@ public class SurveyDiscoveryService {
 
         String userFaculty = SurveyEligibilityEvaluator.normalizeComparableText(user.getFacultyName());
         if (userFaculty == null) {
-            where.append(" AND (s.target_faculty IS NULL OR btrim(s.target_faculty) = '')");
+            where.append(" AND (s.target_faculty IS NULL OR ").append(PG_NORMALIZE_FACULTY).append(" = '')");
         } else {
-            where.append(" AND (s.target_faculty IS NULL OR btrim(s.target_faculty) = '' OR ")
+            where.append(" AND (s.target_faculty IS NULL OR ")
+                    .append(PG_NORMALIZE_FACULTY)
+                    .append(" = '' OR ")
                     .append(PG_NORMALIZE_FACULTY)
                     .append(" = ?)");
             params.add(userFaculty);
@@ -372,9 +374,11 @@ public class SurveyDiscoveryService {
 
         String userMajor = SurveyEligibilityEvaluator.normalizeComparableText(user.getMajorName());
         if (userMajor == null) {
-            where.append(" AND (s.target_major IS NULL OR btrim(s.target_major) = '')");
+            where.append(" AND (s.target_major IS NULL OR ").append(PG_NORMALIZE_MAJOR).append(" = '')");
         } else {
-            where.append(" AND (s.target_major IS NULL OR btrim(s.target_major) = '' OR ")
+            where.append(" AND (s.target_major IS NULL OR ")
+                    .append(PG_NORMALIZE_MAJOR)
+                    .append(" = '' OR ")
                     .append(PG_NORMALIZE_MAJOR)
                     .append(" = ?)");
             params.add(userMajor);
@@ -443,6 +447,7 @@ public class SurveyDiscoveryService {
                 FROM wallet_holds wh
                 JOIN wallets w ON w.id = wh.wallet_id
                 WHERE w.user_id = ?
+                  AND w.book_code = 'SIMULATED'
                   AND wh.book_code = 'SIMULATED'
                   AND wh.status = 'ACTIVE'
                 """,
@@ -687,9 +692,12 @@ public class SurveyDiscoveryService {
             Integer maxDurationMinutes,
             Long minRewardVnd
     ) {
-        if (academicYear != null && (academicYear < 1 || academicYear > 6)) {
+        if (academicYear != null
+                && (academicYear < SurveyValidationRules.ACADEMIC_YEAR_MIN
+                || academicYear > SurveyValidationRules.ACADEMIC_YEAR_MAX)) {
             throw new BusinessException(
-                    "Năm học lọc phải từ 1 đến 6.",
+                    "Năm học lọc phải từ " + SurveyValidationRules.ACADEMIC_YEAR_MIN
+                            + " đến " + SurveyValidationRules.ACADEMIC_YEAR_MAX + ".",
                     HttpStatus.BAD_REQUEST,
                     "VALIDATION_ERROR"
             );
@@ -704,9 +712,10 @@ public class SurveyDiscoveryService {
                 );
             }
         }
-        if (maxDurationMinutes != null && (maxDurationMinutes < 1 || maxDurationMinutes > 20)) {
+        if (maxDurationMinutes != null
+                && (maxDurationMinutes < 1 || maxDurationMinutes > PricingEngine.MAX_SUPPORTED_DURATION_MINUTES)) {
             throw new BusinessException(
-                    "Thời lượng tối đa phải từ 1 đến 20 phút.",
+                    "Thời lượng tối đa phải từ 1 đến " + PricingEngine.MAX_SUPPORTED_DURATION_MINUTES + " phút.",
                     HttpStatus.BAD_REQUEST,
                     "VALIDATION_ERROR"
             );
@@ -770,7 +779,7 @@ public class SurveyDiscoveryService {
     }
 
     private static String normalizeSearch(String value) {
-        return value.toLowerCase(Locale.ROOT);
+        return Normalizer.normalize(value, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }
 
     private static String escapeLike(String value) {

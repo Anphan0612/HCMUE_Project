@@ -376,6 +376,15 @@ export async function fetchCreatorSurveyDetail(
   return envelope.data as CreatorSurveyDashboardItem;
 }
 
+export function isSafeHttpsUrl(value: string | null | undefined): boolean {
+  if (!value) return false;
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export async function createSurveyDraft(
   payload: SurveyDraftPayload
 ): Promise<{ survey: BackendSurvey; message: string }> {

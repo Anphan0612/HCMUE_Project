@@ -15,6 +15,7 @@ import { AuthApiError } from '../services/auth/authApi';
 import {
   cancelSurvey,
   fetchCreatorDashboard,
+  isSafeHttpsUrl,
   type BackendSurvey,
   type CreatorDashboardData,
   type CreatorSurveyDashboardItem,
@@ -114,6 +115,8 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const statusSelectId = useId();
   const searchInputId = useId();
   const reqSeqRef = useRef(0);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | SurveyStatus>('ALL');
   const [searchInput, setSearchInput] = useState('');
@@ -124,6 +127,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancellingSurveyId, setCancellingSurveyId] = useState<number | null>(null);
+  const [confirmCancelSurveyId, setConfirmCancelSurveyId] = useState<number | null>(null);
 
   const loadDashboard = useCallback(async () => {
     const seq = ++reqSeqRef.current;
@@ -137,11 +141,15 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         search: appliedSearch,
       });
       if (seq !== reqSeqRef.current) return;
+      if (result.surveys.totalPages > 0 && page >= result.surveys.totalPages) {
+        setPage(result.surveys.totalPages - 1);
+        return;
+      }
       setData(result);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
-        onSessionExpired();
+        onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể tải dashboard người đăng.');
@@ -150,10 +158,13 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         setLoading(false);
       }
     }
-  }, [page, statusFilter, appliedSearch, onSessionExpired]);
+  }, [page, statusFilter, appliedSearch]);
 
   useEffect(() => {
     void loadDashboard();
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [loadDashboard, refreshKey]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -165,6 +176,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const handleCancelSurvey = async (item: CreatorSurveyDashboardItem) => {
     setError(null);
     onNotice(null);
+    setConfirmCancelSurveyId(null);
     setCancellingSurveyId(item.id);
     try {
       const result = await cancelSurvey(item.id);
@@ -172,7 +184,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
       await loadDashboard();
     } catch (err) {
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
-        onSessionExpired();
+        onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
@@ -226,7 +238,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
             <div className="text-slate-600 font-medium">Tổng khảo sát</div>
             <div className="text-2xl font-bold text-slate-900">{summary.totalSurveys}</div>
             <div className="text-[11px] text-slate-600">
-              Nháp: {summary.draftCount} · Chờ duyệt: {summary.pendingApprovalCount} · Đang mở: {summary.activeCount} · Từ chối: {summary.rejectedCount}
+              Nháp: {summary.draftCount} · Chờ duyệt: {summary.pendingApprovalCount} · Đang mở: {summary.activeCount} · Từ chối: {summary.rejectedCount} · Đóng: {summary.closedCount} · Hủy: {summary.cancelledCount}
             </div>
           </div>
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-1">
@@ -293,6 +305,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
           <input
             id={searchInputId}
             type="search"
+            maxLength={200}
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Tìm theo tiêu đề, nhóm NCKH, khoa hoặc ngành..."
@@ -376,15 +389,17 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
                       <strong className="font-mono text-slate-900">{formatVnd(item.totalBudget)}</strong>
                     </span>
                     <span>Hạn: {formatDateTime(item.deadlineAt)}</span>
-                    <a
-                      href={item.externalFormUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-indigo-700 hover:underline"
-                    >
-                      <span>Mở form ngoài</span>
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    </a>
+                    {isSafeHttpsUrl(item.externalFormUrl) && (
+                      <a
+                        href={item.externalFormUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-indigo-700 hover:underline"
+                      >
+                        <span>Mở form ngoài</span>
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    )}
                   </div>
 
                   <div className="text-[11px] text-slate-500">
@@ -435,15 +450,36 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
                     </>
                   )}
                   {(item.status === 'DRAFT' || item.status === 'PENDING_APPROVAL') && (
-                    <button
-                      type="button"
-                      disabled={cancellingSurveyId === item.id}
-                      onClick={() => void handleCancelSurvey(item)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{cancellingSurveyId === item.id ? 'Đang hủy...' : 'Hủy'}</span>
-                    </button>
+                    confirmCancelSurveyId === item.id ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={cancellingSurveyId === item.id}
+                          onClick={() => void handleCancelSurvey(item)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold disabled:opacity-50"
+                        >
+                          {cancellingSurveyId === item.id ? 'Đang hủy...' : 'Xác nhận hủy'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancellingSurveyId === item.id}
+                          onClick={() => setConfirmCancelSurveyId(null)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium"
+                        >
+                          Giữ lại
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cancellingSurveyId === item.id}
+                        onClick={() => setConfirmCancelSurveyId(item.id)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Hủy</span>
+                      </button>
+                    )
                   )}
                 </div>
               </div>
@@ -453,15 +489,15 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
       )}
 
       {/* Pagination */}
-      {paged && paged.totalPages > 0 && (
+      {paged && (paged.totalPages > 0 || page > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 pt-1">
           <span className="tabular-nums">
-            Trang <strong>{paged.page + 1}</strong> / {paged.totalPages} ({paged.totalElements} khảo sát)
+            Trang <strong>{page + 1}</strong> / {Math.max(1, paged.totalPages)} ({paged.totalElements} khảo sát)
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={paged.page <= 0 || loading}
+              disabled={page <= 0 || loading}
               onClick={() => setPage((p) => Math.max(0, p - 1))}
               className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-40"
             >
@@ -470,7 +506,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
             </button>
             <button
               type="button"
-              disabled={paged.page + 1 >= paged.totalPages || loading}
+              disabled={page + 1 >= paged.totalPages || loading}
               onClick={() => setPage((p) => p + 1)}
               className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-40"
             >

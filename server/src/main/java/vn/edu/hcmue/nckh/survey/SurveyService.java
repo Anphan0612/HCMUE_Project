@@ -18,10 +18,13 @@ import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserRepository;
 import vn.edu.hcmue.nckh.wallet.WalletService;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -444,11 +447,42 @@ public class SurveyService {
                     HttpStatus.BAD_REQUEST, "SPEEDING_DETECTED");
         }
 
-        // Kiểm tra mã hoàn thành
+        // Fail closed when completion code is not configured; compare in constant time
+        String expectedCode = survey.getSecretCompletionCode();
+        if (expectedCode == null || expectedCode.isBlank()) {
+            throw new BusinessException(
+                    "Khảo sát chưa được cấu hình mã xác nhận hoàn thành.",
+                    HttpStatus.CONFLICT,
+                    "COMPLETION_CODE_NOT_CONFIGURED"
+            );
+        }
         String normalizedCode = completionCode == null ? "" : completionCode.trim();
-        if (survey.getSecretCompletionCode() != null && !survey.getSecretCompletionCode().equalsIgnoreCase(normalizedCode)) {
+        if (normalizedCode.isEmpty() || !constantTimeEqualsIgnoreCase(expectedCode.trim(), normalizedCode)) {
             throw new BusinessException("Mã xác nhận hoàn thành không chính xác. Vui lòng kiểm tra mã ở trang cuối của form khảo sát.",
                     HttpStatus.BAD_REQUEST, "INVALID_COMPLETION_CODE");
+        }
+
+        // Enforce 1 student = 1 submission atomically via uk_survey_student (no plaintext secret stored)
+        List<Long> insertedSubmissionIds = jdbcTemplate.query(
+                """
+                INSERT INTO submissions (survey_id, student_id, completion_code, duration_seconds, status, submitted_at, reviewed_at)
+                VALUES (?, ?, '[VERIFIED]', ?, 'APPROVED', ?, ?)
+                ON CONFLICT (survey_id, student_id) DO NOTHING
+                RETURNING id
+                """,
+                (rs, rowNum) -> rs.getLong(1),
+                surveyId,
+                studentId,
+                durationSeconds,
+                Timestamp.from(opNow),
+                Timestamp.from(opNow)
+        );
+        if (insertedSubmissionIds.isEmpty()) {
+            throw new BusinessException(
+                    "Bạn đã nộp phản hồi cho khảo sát này trước đó.",
+                    HttpStatus.CONFLICT,
+                    "ALREADY_SUBMITTED"
+            );
         }
 
         // Cộng số mẫu đã thu thập
@@ -459,8 +493,56 @@ public class SurveyService {
         }
         surveyRepository.save(survey);
 
-        // Chi trả thưởng cho sinh viên
-        walletService.rewardStudent(studentId, survey.getRewardPerResponse(), survey.getTitle());
+        // Canonical lock order: surveys -> wallets -> wallet_holds
+        // Chi trả thưởng cho sinh viên và trừ phần hold tương ứng nếu khảo sát có hold S3-04
+        walletService.rewardStudent(studentId, survey.getRewardPerResponse(), survey.getId(), survey.getTitle());
+
+        Long approvalHoldId = survey.getApprovalHoldId();
+        if (approvalHoldId != null) {
+            decrementSurveyHoldBalance(approvalHoldId, survey.getRewardPerResponse());
+        }
+    }
+
+    private void decrementSurveyHoldBalance(Long holdId, long debitAmountVnd) {
+        long[] holdState = jdbcTemplate.query(
+                "SELECT remaining_vnd, CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END FROM wallet_holds WHERE id = ? FOR UPDATE",
+                rs -> rs.next() ? new long[] { rs.getLong(1), rs.getLong(2) } : null,
+                holdId
+        );
+        if (holdState == null || holdState[1] != 1L) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách của khảo sát không còn hiệu lực.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+        if (holdState[0] < debitAmountVnd) {
+            throw new BusinessException(
+                    "Số dư tạm giữ của khảo sát không đủ để chi trả thưởng.",
+                    HttpStatus.CONFLICT,
+                    "INSUFFICIENT_SURVEY_HOLD"
+            );
+        }
+        long newRemaining = holdState[0] - debitAmountVnd;
+        String nextStatus = newRemaining == 0L ? "SETTLED" : "ACTIVE";
+        jdbcTemplate.update(
+                """
+                UPDATE wallet_holds
+                SET remaining_vnd = ?,
+                    status = ?,
+                    updated_at = clock_timestamp()
+                WHERE id = ?
+                """,
+                newRemaining,
+                nextStatus,
+                holdId
+        );
+    }
+
+    private static boolean constantTimeEqualsIgnoreCase(String expected, String actual) {
+        byte[] expectedBytes = expected.toUpperCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        byte[] actualBytes = actual.toUpperCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(expectedBytes, actualBytes);
     }
 
     private void requireSurveyOwner(Survey survey, Long actorUserId) {

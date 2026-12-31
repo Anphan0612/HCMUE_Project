@@ -134,6 +134,15 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
 
   const fillDialogRef = useRef<HTMLDialogElement>(null);
   const catalogReqSeqRef = useRef(0);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
+  const onRequireLoginRef = useRef(onRequireLogin);
+  onRequireLoginRef.current = onRequireLogin;
+  const onRequireAdminMfaRef = useRef(onRequireAdminMfa);
+  onRequireAdminMfaRef.current = onRequireAdminMfa;
+  const sessionUserRoleRef = useRef(sessionUser?.role);
+  sessionUserRoleRef.current = sessionUser?.role;
+  const sessionUserId = sessionUser?.userId ?? null;
   const fillTitleId = useId();
   const catalogSearchId = useId();
   const catalogFacultyId = useId();
@@ -143,29 +152,32 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   const catalogSortId = useId();
 
   const handleSessionExpired = useCallback(() => {
-    const wasAdmin = sessionUser?.role === 'ADMIN';
+    const wasAdmin = sessionUserRoleRef.current === 'ADMIN';
+    catalogReqSeqRef.current += 1;
     setActiveSurveyToFill(null);
     setCatalogData(null);
+    setCatalogLoading(false);
     setCatalogError(null);
     setDashboardNotice(null);
     setDetailModalSurveyId(null);
     setDraftModalSurvey(null);
     setShowCreateModal(false);
-    if (onSessionExpired) {
-      onSessionExpired(wasAdmin);
+    if (onSessionExpiredRef.current) {
+      onSessionExpiredRef.current(wasAdmin);
       return;
     }
-    if (wasAdmin && onRequireAdminMfa) {
-      onRequireAdminMfa();
+    if (wasAdmin && onRequireAdminMfaRef.current) {
+      onRequireAdminMfaRef.current();
       return;
     }
-    onRequireLogin();
-  }, [sessionUser, onSessionExpired, onRequireAdminMfa, onRequireLogin, setShowCreateModal]);
+    onRequireLoginRef.current();
+  }, [setShowCreateModal]);
 
   const loadCatalog = useCallback(async () => {
     const seq = ++catalogReqSeqRef.current;
-    if (!isAuthenticated) {
+    if (!isAuthenticated || sessionUserId === null) {
       setCatalogData(null);
+      setCatalogLoading(false);
       setCatalogError(null);
       return;
     }
@@ -184,6 +196,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         sort: catalogSort,
       });
       if (seq !== catalogReqSeqRef.current) return;
+      if (result.totalPages > 0 && catalogPage >= result.totalPages) {
+        setCatalogPage(result.totalPages - 1);
+        return;
+      }
       setCatalogData(result);
     } catch (err) {
       if (seq !== catalogReqSeqRef.current) return;
@@ -191,6 +207,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         handleSessionExpired();
         return;
       }
+      setCatalogData(null);
       setCatalogError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát đang mở.');
     } finally {
       if (seq === catalogReqSeqRef.current) {
@@ -199,6 +216,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     }
   }, [
     isAuthenticated,
+    sessionUserId,
     catalogPage,
     appliedCatalogFilters,
     catalogAcademicYear,
@@ -212,22 +230,37 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     if (isAuthenticated && workspaceTab === 'catalog') {
       void loadCatalog();
     }
+    return () => {
+      catalogReqSeqRef.current += 1;
+    };
   }, [isAuthenticated, workspaceTab, loadCatalog]);
 
-  // Close survey modals immediately if user loses session / logs out
+  // Reset session-scoped view, filters, and modals on logout or account switch
   useEffect(() => {
+    catalogReqSeqRef.current += 1;
+    setWorkspaceTab('catalog');
+    setCatalogSearchInput('');
+    setCatalogFacultyInput('');
+    setCatalogMajorInput('');
+    setCatalogAcademicYear('');
+    setCatalogPricingTier('');
+    setCatalogSort('newest');
+    setCatalogEligibleOnly(false);
+    setCatalogPage(0);
+    setAppliedCatalogFilters({ search: '', faculty: '', major: '' });
+    setCatalogData(null);
+    setCatalogLoading(false);
+    setCatalogError(null);
+    setDashboardNotice(null);
+    setDetailModalSurveyId(null);
+    setDraftModalSurvey(null);
     if (!isAuthenticated) {
       setActiveSurveyToFill(null);
-      setCatalogData(null);
-      setCatalogError(null);
-      setDashboardNotice(null);
-      setDetailModalSurveyId(null);
-      setDraftModalSurvey(null);
       if (showCreateModal) {
         setShowCreateModal(false);
       }
     }
-  }, [isAuthenticated, showCreateModal, setShowCreateModal]);
+  }, [isAuthenticated, sessionUserId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync native <dialog> for filling surveys
   useEffect(() => {
@@ -432,11 +465,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       {/* Authenticated Real Backend Workspace (S3-05) */}
       {isAuthenticated ? (
         <div className="space-y-6">
-          <div role="tablist" aria-label="Chế độ xem khảo sát" className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
+          <div role="group" aria-label="Chế độ xem khảo sát" className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
             <button
               type="button"
-              role="tab"
-              aria-selected={workspaceTab === 'catalog'}
+              aria-pressed={workspaceTab === 'catalog'}
               onClick={() => setWorkspaceTab('catalog')}
               className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
                 workspaceTab === 'catalog'
@@ -448,8 +480,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={workspaceTab === 'creator'}
+              aria-pressed={workspaceTab === 'creator'}
               onClick={() => setWorkspaceTab('creator')}
               className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
                 workspaceTab === 'creator'
@@ -490,6 +521,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     <input
                       id={catalogSearchId}
                       type="search"
+                      maxLength={200}
                       value={catalogSearchInput}
                       onChange={(e) => setCatalogSearchInput(e.target.value)}
                       placeholder="Tiêu đề, mô tả, nhóm NCKH..."
@@ -503,6 +535,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     <input
                       id={catalogFacultyId}
                       type="text"
+                      maxLength={120}
                       value={catalogFacultyInput}
                       onChange={(e) => setCatalogFacultyInput(e.target.value)}
                       placeholder="Ví dụ: CNTT"
@@ -516,6 +549,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                     <input
                       id={catalogMajorId}
                       type="text"
+                      maxLength={120}
                       value={catalogMajorInput}
                       onChange={(e) => setCatalogMajorInput(e.target.value)}
                       placeholder="Ví dụ: Sư phạm Tin"
@@ -626,10 +660,25 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
               )}
 
               {!catalogData || catalogData.items.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-600">
-                  {catalogLoading
-                    ? 'Đang tải danh sách khảo sát đang mở...'
-                    : 'Hiện chưa có khảo sát ACTIVE nào phù hợp với bộ lọc của bạn.'}
+                <div className="space-y-3">
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-600">
+                    {catalogLoading
+                      ? 'Đang tải danh sách khảo sát đang mở...'
+                      : 'Hiện chưa có khảo sát ACTIVE nào phù hợp với bộ lọc của bạn.'}
+                  </div>
+                  {catalogPage > 0 && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={catalogLoading}
+                        onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Quay về trang trước</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>

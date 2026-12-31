@@ -15,6 +15,7 @@ import { AuthApiError } from '../services/auth/authApi';
 import {
   fetchCreatorSurveyDetail,
   fetchSurveyDetail,
+  isSafeHttpsUrl,
   type BackendSurvey,
   type CreatorSurveyDashboardItem,
   type SurveyStatus,
@@ -71,6 +72,8 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reqSeqRef = useRef(0);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
   const titleId = useId();
 
   const [loading, setLoading] = useState(false);
@@ -91,6 +94,8 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
   useEffect(() => {
     if (surveyId === null) {
+      reqSeqRef.current += 1;
+      setLoading(false);
       setCatalogDetail(null);
       setCreatorDetail(null);
       setError(null);
@@ -119,7 +124,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
-          onSessionExpired();
+          onSessionExpiredRef.current();
           return;
         }
         setError(err instanceof Error ? err.message : 'Không thể tải chi tiết khảo sát.');
@@ -131,7 +136,10 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     };
 
     void load();
-  }, [surveyId, mode, onSessionExpired]);
+    return () => {
+      reqSeqRef.current += 1;
+    };
+  }, [surveyId, mode]);
 
   const item = mode === 'creator' ? creatorDetail : catalogDetail;
   const badge = item ? STATUS_BADGES[item.status] : null;
@@ -434,15 +442,21 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
               )}
 
               <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <a
-                  href={item.externalFormUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-semibold"
-                >
-                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                  <span>Mở biểu mẫu khảo sát ngoài</span>
-                </a>
+                {isSafeHttpsUrl(item.externalFormUrl) ? (
+                  <a
+                    href={item.externalFormUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-semibold"
+                  >
+                    <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                    <span>Mở biểu mẫu khảo sát ngoài</span>
+                  </a>
+                ) : (
+                  <span className="text-[11px] text-rose-700">
+                    Đường dẫn biểu mẫu không hợp lệ (chỉ hỗ trợ HTTPS).
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={onClose}

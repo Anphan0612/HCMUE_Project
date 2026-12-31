@@ -180,15 +180,16 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                         .header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isOk())
                 .andReturn();
-        String secret = objectMapper.readTree(setupRes.getResponse().getContentAsString())
-                .path("data").path("secretBase32").asText();
-        String code = totpCryptoService.generateCode(secret, totpCryptoService.currentStep());
+        String base32Secret = objectMapper.readTree(setupRes.getResponse().getContentAsString())
+                .at("/data/base32Secret").asText();
+        long dbEpoch = jdbc.queryForObject("SELECT EXTRACT(EPOCH FROM clock_timestamp())::bigint", Long.class);
+        String code = totpCryptoService.computeTotpCode(base32Secret, Math.floorDiv(dbEpoch, 30L));
 
         MvcResult confirmRes = mvc.perform(post("/api/admin/mfa/confirm")
                         .cookie(xsrf, pendingSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"totpCode\":\"" + code + "\"}"))
+                        .content("{\"code\":\"" + code + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         Cookie verified = confirmRes.getResponse().getCookie(AuthCookieHelper.SESSION_COOKIE_NAME);
@@ -691,5 +692,103 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                         .param("durationSeconds", "200"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("TARGET_CRITERIA_NOT_MET"));
+
+        // 7. M1: null/blank completion code fails closed; blank caller code rejected with 400
+        Long noCodeSurvey = insertSurvey(
+                creatorA.getId(), null, "Khảo sát thiếu mã hoàn thành", "ACTIVE",
+                5, 10, 0, 5000, 3500, "S", null, null, null, null,
+                Instant.now().plus(Duration.ofDays(3)), Instant.now().minus(Duration.ofHours(1)), null
+        );
+        mvc.perform(post("/api/surveys/" + noCodeSurvey + "/submit")
+                        .cookie(xsrf, studentBSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(studentB.getId()))
+                        .param("completionCode", "")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("COMPLETION_CODE_NOT_CONFIGURED"));
+
+        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                        .cookie(xsrf, studentBSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(studentB.getId()))
+                        .param("completionCode", "   ")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isForbidden());
+
+        // 8. M2: Eligible student submits once -> hold decremented, submission recorded masked, duplicate blocked
+        studentB.setFacultyName("CNTT");
+        studentB.setMajorName("Kỹ thuật phần mềm");
+        studentB.setAcademicYear(3);
+        userRepository.saveAndFlush(studentB);
+
+        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                        .cookie(xsrf, studentBSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(studentB.getId()))
+                        .param("completionCode", "   ")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_COMPLETION_CODE"));
+
+        Long rewardPerResponse = jdbc.queryForObject(
+                "SELECT reward_per_response FROM surveys WHERE id = ?",
+                Long.class,
+                activeSurveyA
+        );
+        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                        .cookie(xsrf, studentBSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(studentB.getId()))
+                        .param("completionCode", "code-creator-a")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isOk());
+
+        Long studentBalance = jdbc.queryForObject(
+                "SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'",
+                Long.class,
+                studentB.getId()
+        );
+        assertThat(studentBalance).isEqualTo(rewardPerResponse);
+
+        Long updatedHoldRemaining = jdbc.queryForObject(
+                "SELECT wh.remaining_vnd FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?",
+                Long.class,
+                activeSurveyA
+        );
+        assertThat(updatedHoldRemaining).isEqualTo(holdRemaining - rewardPerResponse);
+
+        String storedCode = jdbc.queryForObject(
+                "SELECT completion_code FROM submissions WHERE survey_id = ? AND student_id = ?",
+                String.class,
+                activeSurveyA,
+                studentB.getId()
+        );
+        assertThat(storedCode).isEqualTo("[VERIFIED]");
+
+        // Duplicate submission is strictly blocked with 409 ALREADY_SUBMITTED and no double payout
+        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                        .cookie(xsrf, studentBSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(studentB.getId()))
+                        .param("completionCode", "CODE-CREATOR-A")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ALREADY_SUBMITTED"));
+
+        Long balanceAfterDup = jdbc.queryForObject(
+                "SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'",
+                Long.class,
+                studentB.getId()
+        );
+        assertThat(balanceAfterDup).isEqualTo(rewardPerResponse);
+
+        // NFD Vietnamese search query still matches NFC-stored title (m5)
+        mvc.perform(get("/api/surveys/catalog")
+                        .param("search", "kha\u0309o sa\u0301t cntt")
+                        .cookie(studentBSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(activeSurveyA));
     }
 }

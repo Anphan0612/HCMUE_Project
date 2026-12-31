@@ -121,4 +121,39 @@ class SurveyEligibilityEvaluatorTest {
         assertThat(full.remainingSlots()).isZero();
         assertThat(full.participationBlockReason()).isEqualTo(SurveyEligibilityEvaluator.BLOCK_FULL);
     }
+
+    @Test
+    void handlesBatchUserNullWhitespaceTargetsNullDeadlineOverCapacityAndLowercaseStatus() {
+        User missingBatch = student(2L, null, null, null, null);
+        SurveyEligibilityResult batchMissing = SurveyEligibilityEvaluator.evaluate(
+                1L, "active", 10, 15, null,
+                "\t \n ", "   ", null, 49, missingBatch, NOW
+        );
+        assertThat(batchMissing.remainingSlots()).isZero();
+        assertThat(batchMissing.deadlinePassed()).isFalse();
+        assertThat(batchMissing.eligibleByProfile()).isFalse();
+        assertThat(batchMissing.participationBlockReason()).isEqualTo(SurveyEligibilityEvaluator.BLOCK_FULL);
+
+        SurveyEligibilityResult batchMissingWithSlots = SurveyEligibilityEvaluator.evaluate(
+                1L, "active", 10, 2, null,
+                "\t \n ", "   ", null, 49, missingBatch, NOW
+        );
+        assertThat(batchMissingWithSlots.participationBlockReason())
+                .isEqualTo(SurveyEligibilityEvaluator.BLOCK_PROFILE_INCOMPLETE);
+
+        User wrongBatch = student(3L, null, null, null, 50);
+        SurveyEligibilityResult batchMismatch = SurveyEligibilityEvaluator.evaluate(
+                1L, "ACTIVE", 10, 2, null,
+                null, null, null, 49, wrongBatch, NOW
+        );
+        assertThat(batchMismatch.participationBlockReason())
+                .isEqualTo(SurveyEligibilityEvaluator.BLOCK_CRITERIA_NOT_MET);
+
+        SurveyEligibilityResult nullUserOpen = SurveyEligibilityEvaluator.evaluate(
+                1L, "ACTIVE", 10, 2, null,
+                null, null, null, null, null, NOW
+        );
+        assertThat(nullUserOpen.acceptingParticipation()).isTrue();
+        assertThat(nullUserOpen.ownSurvey()).isFalse();
+    }
 }
