@@ -37,6 +37,9 @@ ALTER TABLE surveys
     ADD CONSTRAINT chk_surveys_target_academic_year CHECK (
         target_academic_year IS NULL OR target_academic_year BETWEEN 1 AND 6
     ),
+    ADD CONSTRAINT chk_surveys_target_batch CHECK (
+        target_batch IS NULL OR target_batch BETWEEN 1 AND 99
+    ),
     ADD CONSTRAINT chk_surveys_duration_range CHECK (
         duration_minutes >= 1 AND duration_minutes <= 20
     ),
@@ -48,6 +51,9 @@ ALTER TABLE surveys
     ),
     ADD CONSTRAINT chk_surveys_quote_confirmed_budget CHECK (
         quote_confirmed_budget_vnd IS NULL OR quote_confirmed_budget_vnd >= 0
+    ),
+    ADD CONSTRAINT chk_surveys_quote_confirmed_matches_budget CHECK (
+        quote_confirmed_budget_vnd IS NULL OR quote_confirmed_budget_vnd = total_budget
     );
 
 -- 4. Indexes for creator dashboard and research group lookups
@@ -57,26 +63,47 @@ CREATE INDEX IF NOT EXISTS idx_surveys_creator_updated
 CREATE INDEX IF NOT EXISTS idx_surveys_research_group
     ON surveys (research_group_id);
 
--- 5. DB-level immutability trigger: pricing snapshot & sizing may update while DRAFT,
---    but are strictly immutable once the survey leaves DRAFT.
+-- 5. DB-level immutability trigger:
+--    - creator_id is always immutable.
+--    - status cannot revert back to DRAFT after leaving DRAFT or being submitted (blocks 2-step bypass).
+--    - pricing snapshot, sizing, form URL, purpose/consent, and confirmation metadata are strictly
+--      immutable once the survey leaves DRAFT or has submitted_at set.
 CREATE OR REPLACE FUNCTION prevent_survey_pricing_mutation_after_draft()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF OLD.status <> 'DRAFT' AND (
-        NEW.price_per_response IS DISTINCT FROM OLD.price_per_response
-        OR NEW.reward_per_response IS DISTINCT FROM OLD.reward_per_response
-        OR NEW.platform_fee_per_response IS DISTINCT FROM OLD.platform_fee_per_response
-        OR NEW.total_budget IS DISTINCT FROM OLD.total_budget
-        OR NEW.pricing_config_id IS DISTINCT FROM OLD.pricing_config_id
-        OR NEW.pricing_config_version IS DISTINCT FROM OLD.pricing_config_version
-        OR NEW.pricing_tier IS DISTINCT FROM OLD.pricing_tier
-        OR NEW.reward_rate_bps_snapshot IS DISTINCT FROM OLD.reward_rate_bps_snapshot
-        OR NEW.pricing_snapshot_at IS DISTINCT FROM OLD.pricing_snapshot_at
-        OR NEW.duration_minutes IS DISTINCT FROM OLD.duration_minutes
-        OR NEW.target_responses IS DISTINCT FROM OLD.target_responses
-    ) THEN
-        RAISE EXCEPTION 'SURVEY_PRICING_IMMUTABLE: pricing snapshot cannot be modified after survey leaves DRAFT'
+    IF NEW.creator_id IS DISTINCT FROM OLD.creator_id THEN
+        RAISE EXCEPTION 'SURVEY_PRICING_IMMUTABLE: survey creator_id is immutable'
             USING ERRCODE = '55000';
+    END IF;
+
+    IF (OLD.status <> 'DRAFT' OR OLD.submitted_at IS NOT NULL) THEN
+        IF NEW.status = 'DRAFT' THEN
+            RAISE EXCEPTION 'SURVEY_PRICING_IMMUTABLE: cannot revert survey status back to DRAFT'
+                USING ERRCODE = '55000';
+        END IF;
+
+        IF (
+            NEW.price_per_response IS DISTINCT FROM OLD.price_per_response
+            OR NEW.reward_per_response IS DISTINCT FROM OLD.reward_per_response
+            OR NEW.platform_fee_per_response IS DISTINCT FROM OLD.platform_fee_per_response
+            OR NEW.total_budget IS DISTINCT FROM OLD.total_budget
+            OR NEW.pricing_config_id IS DISTINCT FROM OLD.pricing_config_id
+            OR NEW.pricing_config_version IS DISTINCT FROM OLD.pricing_config_version
+            OR NEW.pricing_tier IS DISTINCT FROM OLD.pricing_tier
+            OR NEW.reward_rate_bps_snapshot IS DISTINCT FROM OLD.reward_rate_bps_snapshot
+            OR NEW.pricing_snapshot_at IS DISTINCT FROM OLD.pricing_snapshot_at
+            OR NEW.duration_minutes IS DISTINCT FROM OLD.duration_minutes
+            OR NEW.target_responses IS DISTINCT FROM OLD.target_responses
+            OR NEW.external_form_url IS DISTINCT FROM OLD.external_form_url
+            OR NEW.research_purpose IS DISTINCT FROM OLD.research_purpose
+            OR NEW.consent_text IS DISTINCT FROM OLD.consent_text
+            OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+            OR NEW.quote_confirmed_at IS DISTINCT FROM OLD.quote_confirmed_at
+            OR NEW.quote_confirmed_budget_vnd IS DISTINCT FROM OLD.quote_confirmed_budget_vnd
+        ) THEN
+            RAISE EXCEPTION 'SURVEY_PRICING_IMMUTABLE: survey snapshot and terms cannot be modified after leaving DRAFT'
+                USING ERRCODE = '55000';
+        END IF;
     END IF;
     RETURN NEW;
 END;

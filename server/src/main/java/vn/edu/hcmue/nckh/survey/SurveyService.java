@@ -26,6 +26,8 @@ import java.util.Objects;
 @Service
 public class SurveyService {
 
+    private static final String PRICING_WRITE_LOCK_KEY = "hcmue_pricing_config_write";
+
     private final SurveyRepository surveyRepository;
     private final WalletService walletService;
     private final PricingConfigService pricingConfigService;
@@ -249,6 +251,9 @@ public class SurveyService {
             SubmitSurveyForApprovalRequest request,
             String clientIp
     ) {
+        // Shared advisory lock serializes submission against PricingConfigService.updateActiveConfig
+        acquireSharedPricingReadLock();
+
         Survey survey = surveyRepository.findByIdForUpdate(surveyId)
                 .orElseThrow(() -> new BusinessException("Không tìm thấy khảo sát", HttpStatus.NOT_FOUND, "SURVEY_NOT_FOUND"));
 
@@ -451,6 +456,17 @@ public class SurveyService {
         survey.setPricingTier(quote.tier().name());
         survey.setRewardRateBpsSnapshot(quote.rewardRateBps());
         survey.setPricingSnapshotAt(snapshotAt);
+    }
+
+    private void acquireSharedPricingReadLock() {
+        jdbcTemplate.query(
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))",
+                rs -> {
+                    rs.next();
+                    return null;
+                },
+                PRICING_WRITE_LOCK_KEY
+        );
     }
 
     private Instant getDbNow() {

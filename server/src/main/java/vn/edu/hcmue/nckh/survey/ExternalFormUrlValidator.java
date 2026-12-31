@@ -38,8 +38,8 @@ public class ExternalFormUrlValidator {
         }
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
-            if (ch <= 0x1F || ch == 0x7F || Character.isWhitespace(ch)) {
-                throw invalidUrl("Liên kết form khảo sát không được chứa khoảng trắng hoặc ký tự điều khiển.");
+            if (isForbiddenChar(ch)) {
+                throw invalidUrl("Liên kết form khảo sát không được chứa khoảng trắng, dấu gạch chéo ngược hoặc ký tự điều khiển/ẩn.");
             }
         }
 
@@ -58,20 +58,7 @@ public class ExternalFormUrlValidator {
             throw invalidUrl("Liên kết form khảo sát không được chứa thông tin đăng nhập (user:pass@).");
         }
 
-        int port = uri.getPort();
-        if (port != -1 && port != 443) {
-            throw invalidUrl("Liên kết form khảo sát chỉ hỗ trợ cổng HTTPS mặc định (443).");
-        }
-
-        String rawHost = uri.getHost();
-        if (rawHost == null || rawHost.isBlank()) {
-            throw invalidUrl("Liên kết form khảo sát thiếu tên miền hợp lệ.");
-        }
-
-        String host = rawHost.toLowerCase(Locale.ROOT);
-        validateHost(host);
-
-        // Normalize only scheme & host casing while preserving original path/query encoding
+        // Validate raw authority before port check so empty (:) and leading-zero (:0443) ports are rejected
         int schemeSepIdx = trimmed.indexOf("://");
         if (schemeSepIdx < 0) {
             throw invalidUrl("Liên kết form khảo sát phải bắt đầu bằng https://.");
@@ -85,8 +72,50 @@ public class ExternalFormUrlValidator {
                 break;
             }
         }
-        String normalizedAuthority = port == 443 ? host + ":443" : host;
+        String rawAuthority = trimmed.substring(authorityStart, authorityEnd);
+        if (rawAuthority.contains("@")) {
+            throw invalidUrl("Liên kết form khảo sát không được chứa thông tin đăng nhập (user:pass@).");
+        }
+        boolean hasExplicitPort443 = false;
+        int colonIdx = rawAuthority.indexOf(':');
+        if (colonIdx >= 0) {
+            String rawPort = rawAuthority.substring(colonIdx + 1);
+            if (!"443".equals(rawPort)) {
+                throw invalidUrl("Liên kết form khảo sát chỉ hỗ trợ cổng HTTPS mặc định (443).");
+            }
+            hasExplicitPort443 = true;
+        }
+
+        int port = uri.getPort();
+        if (port != -1 && port != 443) {
+            throw invalidUrl("Liên kết form khảo sát chỉ hỗ trợ cổng HTTPS mặc định (443).");
+        }
+
+        String rawHost = uri.getHost();
+        if (rawHost == null || rawHost.isBlank()) {
+            throw invalidUrl("Liên kết form khảo sát thiếu tên miền hợp lệ.");
+        }
+
+        String host = rawHost.toLowerCase(Locale.ROOT);
+        validateHost(host);
+
+        String normalizedAuthority = hasExplicitPort443 ? host + ":443" : host;
         return "https://" + normalizedAuthority + trimmed.substring(authorityEnd);
+    }
+
+    private static boolean isForbiddenChar(char ch) {
+        if (ch <= 0x1F || ch == 0x7F || ch == '\\' || Character.isWhitespace(ch)) {
+            return true;
+        }
+        if (ch >= 0x80 && ch <= 0x9F) {
+            return true;
+        }
+        // Zero-width & BOM
+        if (ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF') {
+            return true;
+        }
+        // Bidi override & isolate controls
+        return (ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u2069');
     }
 
     private static void validateHost(String host) {

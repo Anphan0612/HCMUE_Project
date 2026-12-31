@@ -237,6 +237,17 @@ export default function App() {
             sessionUser={sessionUser}
             onRequireLogin={() => setIsOtpLoginModalOpen(true)}
             onRequireAdminMfa={() => setIsAdminAuthModalOpen(true)}
+            onSessionExpired={(wasAdmin) => {
+              setSessionUser(null);
+              setIsNewSurveyModalOpen(false);
+              if (wasAdmin) {
+                setIsAdminPanelOpen(false);
+                setIsAdminAuthModalOpen(true);
+              } else {
+                setIsProfileModalOpen(false);
+                setIsOtpLoginModalOpen(true);
+              }
+            }}
           />
         )}
 

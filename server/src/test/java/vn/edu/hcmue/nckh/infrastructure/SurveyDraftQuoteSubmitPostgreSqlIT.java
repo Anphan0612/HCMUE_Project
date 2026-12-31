@@ -335,7 +335,7 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
         assertThat(createAuditMeta).hasSize(1);
         assertThat(createAuditMeta.get(0)).doesNotContain(generatedCode);
 
-        // Owner edits draft from Tier S (5m x 10 = 50k) -> Tier M (8m x 15 = 150k) and adds purpose + consent
+        // Owner edits draft from Tier S (5m x 10 = 50k) -> Tier M (8m x 15 = 150k), omits secretCompletionCode (must preserve!)
         mvc.perform(put("/api/surveys/" + surveyId)
                         .cookie(xsrf, ownerSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -360,7 +360,63 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
                 .andExpect(jsonPath("$.data.pricePerResponse").value(10000))
                 .andExpect(jsonPath("$.data.rewardPerResponse").value(6000))
                 .andExpect(jsonPath("$.data.platformFeePerResponse").value(4000))
-                .andExpect(jsonPath("$.data.totalBudget").value(150000));
+                .andExpect(jsonPath("$.data.totalBudget").value(150000))
+                .andExpect(jsonPath("$.data.secretCompletionCode").value(generatedCode));
+
+        // Owner cannot attach another user's researchGroupId via PUT
+        mvc.perform(put("/api/surveys/" + surveyId)
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "Khao sat group IDOR tren PUT",
+                                  "externalFormUrl": "https://forms.example.invalid/put-idor",
+                                  "durationMinutes": 8,
+                                  "targetResponses": 15,
+                                  "researchGroupId": %d
+                                }
+                                """.formatted(otherGroupId)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+        // Non-owner cannot view DRAFT via GET /api/surveys/{id}
+        mvc.perform(get("/api/surveys/" + surveyId).cookie(otherSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+        // Missing CSRF token on S3-03 mutations is rejected (403 CSRF_TOKEN_INVALID)
+        mvc.perform(post("/api/surveys")
+                        .cookie(xsrf, ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"CSRF check draft\",\"externalFormUrl\":\"https://forms.example.invalid/csrf\",\"durationMinutes\":5,\"targetResponses\":10}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+        mvc.perform(put("/api/surveys/" + surveyId)
+                        .cookie(xsrf, ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"CSRF check put\",\"externalFormUrl\":\"https://forms.example.invalid/csrf\",\"durationMinutes\":5,\"targetResponses\":10}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/submit-for-approval")
+                        .cookie(xsrf, ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmedPricingConfigVersion\":1,\"confirmedTotalBudgetVnd\":150000,\"consentDisclaimerConfirmed\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/cancel")
+                        .cookie(xsrf, ownerSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+
+        // Spoofed creatorId query param on POST /api/surveys is rejected
+        mvc.perform(post("/api/surveys?creatorId=" + other.getId())
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Spoof creatorId test\",\"externalFormUrl\":\"https://forms.example.invalid/spoof\",\"durationMinutes\":5,\"targetResponses\":10}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
 
         // Non-owner student AND MFA-verified ADMIN are both forbidden from editing/submitting/cancelling
         provisionAdmin();
@@ -474,14 +530,50 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_DRAFT"));
 
-        // DB trigger unconditionally blocks mutating pricing snapshot columns after DRAFT
+        // Non-owner cannot view PENDING_APPROVAL via GET /api/surveys/{id}
+        mvc.perform(get("/api/surveys/" + surveyId).cookie(otherSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+        // DB trigger unconditionally blocks mutating pricing snapshot columns, terms, creator_id, and 2-step status revert to DRAFT
         assertThatThrownBy(() -> jdbc.update(
                 "UPDATE surveys SET price_per_response = 1 WHERE id = ?",
                 surveyId
         )).isInstanceOf(UncategorizedSQLException.class)
                 .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
 
-        // Owner cancels PENDING_APPROVAL -> CANCELLED; second cancel -> 409 SURVEY_CANNOT_BE_CANCELLED
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET status = 'DRAFT' WHERE id = ?",
+                surveyId
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
+
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET external_form_url = 'https://evil.example.invalid/phish' WHERE id = ?",
+                surveyId
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
+
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET research_purpose = 'Mutated purpose text after submission!' WHERE id = ?",
+                surveyId
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
+
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET consent_text = 'Mutated consent text after submission!' WHERE id = ?",
+                surveyId
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
+
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET creator_id = ? WHERE id = ?",
+                other.getId(),
+                surveyId
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_PRICING_IMMUTABLE");
+
+        // Owner cancels PENDING_APPROVAL -> CANCELLED; second cancel/edit/submit rejected with 409
         mvc.perform(post("/api/surveys/" + surveyId + "/cancel")
                         .cookie(xsrf, ownerSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue()))
@@ -494,6 +586,22 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
                         .header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SURVEY_CANNOT_BE_CANCELLED"));
+
+        mvc.perform(put("/api/surveys/" + surveyId)
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Cannot edit cancelled\",\"externalFormUrl\":\"https://forms.example.invalid/cancelled\",\"durationMinutes\":5,\"targetResponses\":10}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_EDITABLE"));
+
+        mvc.perform(post("/api/surveys/" + surveyId + "/submit-for-approval")
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmedPricingConfigVersion\":2,\"confirmedTotalBudgetVnd\":180000,\"consentDisclaimerConfirmed\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_DRAFT"));
 
         // Verify all 4 audit actions exist and none leak secretCompletionCode
         List<String> actions = jdbc.queryForList(
@@ -610,7 +718,7 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("MISSING_CONSENT_TEXT"));
 
-        // DB CHECK constraint rejects raw http:// insert directly
+        // DB CHECK constraint rejects raw http:// insert and invalid target_batch (0 / 100)
         User owner = userRepository.findByEmail("val-owner@example.invalid").orElseThrow();
         assertThatThrownBy(() -> jdbc.update(
                 """
@@ -621,5 +729,63 @@ class SurveyDraftQuoteSubmitPostgreSqlIT {
                 """,
                 owner.getId()
         )).isInstanceOf(DataIntegrityViolationException.class);
+
+        for (int badBatch : new int[]{0, 100}) {
+            assertThatThrownBy(() -> jdbc.update(
+                    """
+                    INSERT INTO surveys (creator_id, title, external_form_url, duration_minutes, target_responses, current_responses,
+                                         price_per_response, reward_per_response, total_budget, status, target_batch, created_at, updated_at)
+                    VALUES (?, 'Bad Batch Insert', 'https://forms.example.invalid/batch', 5, 10, 0,
+                            5000, 3000, 50000, 'DRAFT', ?, clock_timestamp(), clock_timestamp())
+                    """,
+                    owner.getId(),
+                    badBatch
+            )).isInstanceOf(DataIntegrityViolationException.class);
+        }
+
+        // Deadline > 180 days rejected
+        String tooFarDeadline = Instant.now().plus(Duration.ofDays(181)).toString();
+        mvc.perform(post("/api/surveys")
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "Deadline too far check",
+                                  "externalFormUrl": "https://forms.example.invalid/far-deadline",
+                                  "durationMinutes": 5,
+                                  "targetResponses": 10,
+                                  "deadlineAt": "%s"
+                                }
+                                """.formatted(tooFarDeadline)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_DEADLINE"));
+
+        // Purpose 19 chars and consent 19 chars rejected on submit-for-approval
+        String nineteenChars = "a".repeat(19);
+        MvcResult shortFieldsRes = mvc.perform(post("/api/surveys")
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "Short purpose 19 chars",
+                                  "researchPurpose": "%s",
+                                  "consentText": "%s",
+                                  "externalFormUrl": "https://forms.example.invalid/short-19",
+                                  "durationMinutes": 5,
+                                  "targetResponses": 10
+                                }
+                                """.formatted(nineteenChars, nineteenChars)))
+                .andExpect(status().isOk())
+                .andReturn();
+        long shortFieldsId = objectMapper.readTree(shortFieldsRes.getResponse().getContentAsString()).at("/data/id").asLong();
+        mvc.perform(post("/api/surveys/" + shortFieldsId + "/submit-for-approval")
+                        .cookie(xsrf, ownerSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmedPricingConfigVersion\":1,\"confirmedTotalBudgetVnd\":50000,\"consentDisclaimerConfirmed\":true}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("MISSING_RESEARCH_PURPOSE"));
     }
 }

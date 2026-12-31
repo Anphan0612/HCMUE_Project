@@ -56,6 +56,12 @@ class ExternalFormUrlValidatorTest {
             "https://docs.google.com./form",
             "https://docs.google.com/form with spaces",
             "https://docs.google.com/form\r\nX-Injected: true",
+            "https://evil.com\\docs.google.com/form",
+            "https://docs.google.com:/form",
+            "https://docs.google.com:0443/form",
+            "https://docs.google.com/form\u0085x",
+            "https://docs.google.com/form\u200Bx",
+            "https://docs.google.com/form\u202Ex",
             "https://intranet/form",
             "https://forms.12345/form"
     })

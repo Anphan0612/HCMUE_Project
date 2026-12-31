@@ -19,6 +19,7 @@ export const SURVEY_LIMITS = {
   ACADEMIC_YEAR_MAX: 6,
   BATCH_MIN: 1,
   BATCH_MAX: 99,
+  SECRET_CODE_MIN: 6,
   SECRET_CODE_MAX: 100,
   DURATION_MIN: 1,
   DURATION_MAX: 20,
@@ -32,7 +33,8 @@ const IPV4_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
 const ALL_DIGITS_REGEX = /^\d+$/;
 const DNS_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALPHA_TLD_REGEX = /^[a-z]{2,63}$/;
-const WHITESPACE_OR_CONTROL_REGEX = /[\u0000-\u001F\u007F\s]/;
+const FORBIDDEN_URL_CHAR_REGEX = /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF\\\s]/;
+const CUSTOM_SECRET_CODE_REGEX = /^[A-Za-z0-9_-]{6,100}$/;
 
 export interface SurveyFormInput {
   title: string;
@@ -61,8 +63,8 @@ export function validateExternalFormUrl(rawUrl: string): string | null {
   if (trimmed.length > SURVEY_LIMITS.URL_MAX) {
     return `Liên kết form khảo sát không được vượt quá ${SURVEY_LIMITS.URL_MAX} ký tự.`;
   }
-  if (WHITESPACE_OR_CONTROL_REGEX.test(trimmed)) {
-    return 'Liên kết form khảo sát không được chứa khoảng trắng hoặc ký tự điều khiển.';
+  if (FORBIDDEN_URL_CHAR_REGEX.test(trimmed)) {
+    return 'Liên kết form khảo sát không được chứa khoảng trắng, dấu gạch chéo ngược hoặc ký tự điều khiển/ẩn.';
   }
 
   let parsed: URL;
@@ -236,8 +238,9 @@ export function validateSurveyDraft(
     }
   }
 
-  if (input.secretCompletionCode.trim().length > SURVEY_LIMITS.SECRET_CODE_MAX) {
-    errors.secretCompletionCode = `Mã xác nhận hoàn thành không được vượt quá ${SURVEY_LIMITS.SECRET_CODE_MAX} ký tự.`;
+  const trimmedSecret = input.secretCompletionCode.trim();
+  if (trimmedSecret !== '' && !CUSTOM_SECRET_CODE_REGEX.test(trimmedSecret)) {
+    errors.secretCompletionCode = `Mã xác nhận hoàn thành phải từ ${SURVEY_LIMITS.SECRET_CODE_MIN} đến ${SURVEY_LIMITS.SECRET_CODE_MAX} ký tự và chỉ gồm chữ cái, số, dấu gạch nối (-) hoặc gạch dưới (_).`;
   }
 
   return errors;

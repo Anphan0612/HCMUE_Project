@@ -15,7 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ResearchSurvey } from '../types';
-import { AuthSessionUser } from '../services/auth/authApi';
+import { AuthApiError, AuthSessionUser } from '../services/auth/authApi';
 import {
   SurveyDraftModal,
   type SurveyDraftModalMode,
@@ -37,6 +37,7 @@ interface SurveysPageProps {
   sessionUser: AuthSessionUser | null;
   onRequireLogin: () => void;
   onRequireAdminMfa?: () => void;
+  onSessionExpired?: (wasAdmin: boolean) => void;
 }
 
 const STATUS_BADGES: Record<SurveyStatus, { label: string; className: string }> = {
@@ -58,6 +59,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   sessionUser,
   onRequireLogin,
   onRequireAdminMfa,
+  onSessionExpired,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeSurveyToFill, setActiveSurveyToFill] = useState<ResearchSurvey | null>(null);
@@ -102,6 +104,23 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   const fillDialogRef = useRef<HTMLDialogElement>(null);
   const fillTitleId = useId();
 
+  const handleSessionExpired = useCallback(() => {
+    const wasAdmin = sessionUser?.role === 'ADMIN';
+    setActiveSurveyToFill(null);
+    setMySurveys([]);
+    setDraftModalSurvey(null);
+    setShowCreateModal(false);
+    if (onSessionExpired) {
+      onSessionExpired(wasAdmin);
+      return;
+    }
+    if (wasAdmin && onRequireAdminMfa) {
+      onRequireAdminMfa();
+      return;
+    }
+    onRequireLogin();
+  }, [sessionUser, onSessionExpired, onRequireAdminMfa, onRequireLogin, setShowCreateModal]);
+
   const loadMySurveys = useCallback(async () => {
     if (!isAuthenticated) {
       setMySurveys([]);
@@ -114,11 +133,15 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       const list = await fetchMySurveys();
       setMySurveys(list);
     } catch (err) {
+      if (err instanceof AuthApiError && err.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setMySurveysError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát của bạn.');
     } finally {
       setMySurveysLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, handleSessionExpired]);
 
   useEffect(() => {
     void loadMySurveys();
@@ -195,6 +218,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       setMySurveysNotice(result.message);
       await loadMySurveys();
     } catch (err) {
+      if (err instanceof AuthApiError && err.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setMySurveysError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
     } finally {
       setCancellingSurveyId(null);
@@ -779,11 +806,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           setDraftModalSurvey(null);
         }}
         onSaved={handleDraftSaved}
-        onSessionExpired={() => {
-          setShowCreateModal(false);
-          setDraftModalSurvey(null);
-          requestSurveyAuth();
-        }}
+        onSessionExpired={handleSessionExpired}
       />
     </div>
   );

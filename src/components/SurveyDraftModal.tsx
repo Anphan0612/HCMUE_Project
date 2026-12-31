@@ -91,10 +91,17 @@ function toOptionalTrimmed(value: string): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-function buildPayload(form: SurveyFormInput): SurveyDraftPayload {
-  const deadlineIso = form.deadlineLocal.trim()
-    ? new Date(form.deadlineLocal).toISOString()
-    : null;
+function buildPayload(
+  form: SurveyFormInput,
+  initialDeadlineLocal: string,
+  initialDeadlineIso: string | null
+): SurveyDraftPayload {
+  const trimmedDeadline = form.deadlineLocal.trim();
+  const deadlineIso = !trimmedDeadline
+    ? null
+    : trimmedDeadline === initialDeadlineLocal && initialDeadlineIso
+      ? initialDeadlineIso
+      : new Date(trimmedDeadline).toISOString();
   return {
     title: form.title.trim(),
     description: toOptionalTrimmed(form.description),
@@ -136,17 +143,22 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     faculty: useId(),
     major: useId(),
     year: useId(),
-    batch: useId(),
     deadline: useId(),
     secretCode: useId(),
     confirmCheckbox: useId(),
   };
+
+  const quoteRequestSeqRef = useRef(0);
+  const isMountedAndOpenRef = useRef(false);
+  const initialDeadlineLocalRef = useRef('');
+  const initialDeadlineIsoRef = useRef<string | null>(null);
 
   const [step, setStep] = useState<'form' | 'confirm'>('form');
   const [form, setForm] = useState<SurveyFormInput>(EMPTY_FORM);
   const [draftRecord, setDraftRecord] = useState<BackendSurvey | null>(null);
   const [errors, setErrors] = useState<SurveyFieldErrors>({});
   const [serverError, setServerError] = useState<string | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
   const [quoteChangedNotice, setQuoteChangedNotice] = useState<string | null>(null);
   const [isLoadingMeta, setIsLoadingMeta] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -180,20 +192,65 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     }
   }, [isOpen]);
 
+  const refreshServerQuote = useCallback(
+    async (durationMinutes: number, targetResponses: number): Promise<PricingQuoteData | null> => {
+      const seq = ++quoteRequestSeqRef.current;
+      setIsQuoting(true);
+      setQuoteError(null);
+      try {
+        const quote = await requestPricingQuote(durationMinutes, targetResponses);
+        if (!isMountedAndOpenRef.current || seq !== quoteRequestSeqRef.current) {
+          return null;
+        }
+        setServerQuote(quote);
+        return quote;
+      } catch (err) {
+        if (!isMountedAndOpenRef.current || seq !== quoteRequestSeqRef.current) {
+          return null;
+        }
+        if (handleAuthError(err)) return null;
+        setServerQuote(null);
+        setQuoteError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể lấy báo giá chính thức từ máy chủ. Vui lòng thử lại.'
+        );
+        return null;
+      } finally {
+        if (isMountedAndOpenRef.current && seq === quoteRequestSeqRef.current) {
+          setIsQuoting(false);
+        }
+      }
+    },
+    [handleAuthError]
+  );
+
   // Reset state & load pricing/groups/wallet in parallel on open
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      isMountedAndOpenRef.current = false;
+      quoteRequestSeqRef.current += 1;
+      return;
+    }
     let cancelled = false;
+    isMountedAndOpenRef.current = true;
+    quoteRequestSeqRef.current += 1;
 
     setErrors({});
     setServerError(null);
+    setQuoteError(null);
     setQuoteChangedNotice(null);
     setConsentConfirmed(false);
     setServerQuote(null);
+    setPricingConfig(null);
+    setIsQuoting(false);
     setIsLoadingMeta(true);
 
+    const mapped = initialSurvey ? surveyToFormInput(initialSurvey) : EMPTY_FORM;
+    initialDeadlineLocalRef.current = mapped.deadlineLocal;
+    initialDeadlineIsoRef.current = initialSurvey?.deadlineAt ?? null;
+
     if (initialSurvey) {
-      const mapped = surveyToFormInput(initialSurvey);
       setDraftRecord(initialSurvey);
       setForm(mapped);
       if (mode === 'submit') {
@@ -214,16 +271,28 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     }
 
     Promise.all([fetchActivePricing(), fetchMyGroups(), fetchMyWallet()])
-      .then(([pricing, myGroups, myWallet]) => {
+      .then(async ([pricing, myGroups, myWallet]) => {
         if (cancelled) return;
         setPricingConfig(pricing);
         setGroups(myGroups);
         setWallet(myWallet);
+
+        if (initialSurvey && mode === 'submit') {
+          const submitErrors = validateSurveyForSubmission(mapped, pricing.tierLMaxMinutes);
+          if (Object.keys(submitErrors).length > 0) {
+            setErrors(submitErrors);
+            setStep('form');
+          } else {
+            await refreshServerQuote(initialSurvey.durationMinutes, initialSurvey.targetResponses);
+          }
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         if (handleAuthError(err)) return;
-        setServerError(err instanceof Error ? err.message : 'Không thể tải cấu hình bảng giá hoặc ví.');
+        const msg = err instanceof Error ? err.message : 'Không thể tải cấu hình bảng giá hoặc ví.';
+        setServerError(msg);
+        setQuoteError(msg);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingMeta(false);
@@ -231,8 +300,10 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
 
     return () => {
       cancelled = true;
+      isMountedAndOpenRef.current = false;
+      quoteRequestSeqRef.current += 1;
     };
-  }, [isOpen, mode, initialSurvey, handleAuthError]);
+  }, [isOpen, mode, initialSurvey, handleAuthError, refreshServerQuote]);
 
   const quotePreview = computeIntegerVndQuotePreview(
     pricingConfig,
@@ -240,29 +311,13 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     form.targetResponses
   );
 
-  const refreshServerQuote = useCallback(
-    async (durationMinutes: number, targetResponses: number): Promise<PricingQuoteData | null> => {
-      setIsQuoting(true);
-      try {
-        const quote = await requestPricingQuote(durationMinutes, targetResponses);
-        setServerQuote(quote);
-        return quote;
-      } catch (err) {
-        if (handleAuthError(err)) return null;
-        setServerQuote(null);
-        return null;
-      } finally {
-        setIsQuoting(false);
-      }
-    },
-    [handleAuthError]
-  );
-
-  // Refresh authoritative server quote when duration/target changes in form (debounced)
+  // Refresh authoritative server quote only while editing form (debounced)
   useEffect(() => {
-    if (!isOpen || !pricingConfig) return;
+    if (!isOpen || step !== 'form' || !pricingConfig) return;
     if (!quotePreview) {
+      quoteRequestSeqRef.current += 1;
       setServerQuote(null);
+      setQuoteError(null);
       return;
     }
     const duration = Number(form.durationMinutes.trim());
@@ -271,12 +326,25 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
       void refreshServerQuote(duration, targetResponses);
     }, 220);
     return () => clearTimeout(timer);
-  }, [isOpen, pricingConfig, form.durationMinutes, form.targetResponses, quotePreview !== null, refreshServerQuote]);
+  }, [
+    isOpen,
+    step,
+    pricingConfig,
+    form.durationMinutes,
+    form.targetResponses,
+    quotePreview !== null,
+    refreshServerQuote,
+  ]);
 
   const updateField = <K extends keyof SurveyFormInput>(key: K, value: SurveyFormInput[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
     setServerError(null);
+    if (key === 'durationMinutes' || key === 'targetResponses') {
+      quoteRequestSeqRef.current += 1;
+      setServerQuote(null);
+      setQuoteError(null);
+    }
   };
 
   const tierLMax = pricingConfig?.tierLMaxMinutes ?? SURVEY_LIMITS.DURATION_MAX;
@@ -294,7 +362,11 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const payload = buildPayload(form);
+      const payload = buildPayload(
+        form,
+        initialDeadlineLocalRef.current,
+        initialDeadlineIsoRef.current
+      );
       const result = draftRecord
         ? await updateSurveyDraft(draftRecord.id, payload)
         : await createSurveyDraft(payload);
@@ -311,6 +383,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
 
   const handlePrepareSubmit = async () => {
     setServerError(null);
+    setQuoteError(null);
     setQuoteChangedNotice(null);
 
     const validationErrors = validateSurveyForSubmission(form, tierLMax);
@@ -321,17 +394,25 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const payload = buildPayload(form);
+      const payload = buildPayload(
+        form,
+        initialDeadlineLocalRef.current,
+        initialDeadlineIsoRef.current
+      );
       const result = draftRecord
         ? await updateSurveyDraft(draftRecord.id, payload)
         : await createSurveyDraft(payload);
       setDraftRecord(result.survey);
+      initialDeadlineLocalRef.current = toLocalDateTimeInputValue(result.survey.deadlineAt);
+      initialDeadlineIsoRef.current = result.survey.deadlineAt;
+      onSaved(result.survey, result.message);
+
       const freshQuote = await refreshServerQuote(
         result.survey.durationMinutes,
         result.survey.targetResponses
       );
       if (!freshQuote) {
-        setServerError('Không thể lấy báo giá mới nhất từ máy chủ. Vui lòng thử lại.');
+        setServerError('Bản nháp đã được lưu nhưng không thể lấy báo giá mới nhất từ máy chủ. Vui lòng thử lại.');
         return;
       }
       setConsentConfirmed(false);
@@ -352,6 +433,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     }
 
     setServerError(null);
+    setQuoteError(null);
     setQuoteChangedNotice(null);
     setIsSubmitting(true);
     try {
@@ -365,16 +447,34 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
     } catch (err) {
       if (handleAuthError(err)) return;
       if (err instanceof AuthApiError && err.errorCode === 'QUOTE_CHANGED') {
-        const [newPricing, newQuote] = await Promise.all([
-          fetchActivePricing(),
-          requestPricingQuote(draftRecord.durationMinutes, draftRecord.targetResponses),
-        ]);
-        setPricingConfig(newPricing);
-        setServerQuote(newQuote);
+        const seq = ++quoteRequestSeqRef.current;
         setConsentConfirmed(false);
-        setQuoteChangedNotice(
-          `Bảng giá vừa cập nhật lên phiên bản v${newQuote.pricingConfigVersion} — tổng ngân sách cần tạm giữ mới là ${formatVnd(newQuote.totalBudget)}. Vui lòng kiểm tra và xác nhận lại.`
-        );
+        try {
+          const [newPricing, newQuote] = await Promise.all([
+            fetchActivePricing(),
+            requestPricingQuote(draftRecord.durationMinutes, draftRecord.targetResponses),
+          ]);
+          if (!isMountedAndOpenRef.current || seq !== quoteRequestSeqRef.current) {
+            return;
+          }
+          setPricingConfig(newPricing);
+          setServerQuote(newQuote);
+          setQuoteChangedNotice(
+            `Bảng giá vừa cập nhật lên phiên bản v${newQuote.pricingConfigVersion} — tổng ngân sách cần tạm giữ mới là ${formatVnd(newQuote.totalBudget)}. Vui lòng kiểm tra và xác nhận lại.`
+          );
+        } catch (refreshErr) {
+          if (!isMountedAndOpenRef.current || seq !== quoteRequestSeqRef.current) {
+            return;
+          }
+          if (handleAuthError(refreshErr)) return;
+          setServerQuote(null);
+          const msg =
+            refreshErr instanceof Error
+              ? refreshErr.message
+              : 'Bảng giá đã thay đổi nhưng không thể tải báo giá mới. Vui lòng thử lại.';
+          setQuoteError(msg);
+          setServerError(msg);
+        }
         return;
       }
       setServerError(err instanceof Error ? err.message : 'Không thể gửi duyệt khảo sát.');
@@ -526,11 +626,16 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                   rows={2}
                   value={form.description}
                   aria-invalid={Boolean(errors.description)}
+                  aria-describedby={errors.description ? `${fieldIds.description}-err` : undefined}
                   onChange={(e) => updateField('description', e.target.value)}
                   placeholder="Tóm tắt ngắn gọn nội dung khảo sát hiển thị cho sinh viên..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
+                  className={`w-full px-3 py-2 border rounded-lg text-slate-900 ${
+                    errors.description ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                  }`}
                 />
-                {errors.description && <p className="mt-1 text-rose-600">{errors.description}</p>}
+                {errors.description && (
+                  <p id={`${fieldIds.description}-err`} className="mt-1 text-rose-600">{errors.description}</p>
+                )}
               </div>
 
               {/* Research Purpose & Consent */}
@@ -545,6 +650,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     rows={3}
                     value={form.researchPurpose}
                     aria-invalid={Boolean(errors.researchPurpose)}
+                    aria-describedby={errors.researchPurpose ? `${fieldIds.purpose}-err` : undefined}
                     onChange={(e) => updateField('researchPurpose', e.target.value)}
                     placeholder="Nêu rõ đề tài nghiên cứu, phạm vi sử dụng dữ liệu phi định danh..."
                     className={`w-full px-3 py-2 border rounded-lg text-slate-900 ${
@@ -552,7 +658,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     }`}
                   />
                   {errors.researchPurpose && (
-                    <p className="mt-1 text-rose-600">{errors.researchPurpose}</p>
+                    <p id={`${fieldIds.purpose}-err`} className="mt-1 text-rose-600">{errors.researchPurpose}</p>
                   )}
                 </div>
 
@@ -566,6 +672,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     rows={3}
                     value={form.consentText}
                     aria-invalid={Boolean(errors.consentText)}
+                    aria-describedby={errors.consentText ? `${fieldIds.consent}-err` : undefined}
                     onChange={(e) => updateField('consentText', e.target.value)}
                     placeholder="Người tham gia tự nguyện, có quyền dừng bất kỳ lúc nào; dữ liệu chỉ dùng cho NCKH..."
                     className={`w-full px-3 py-2 border rounded-lg text-slate-900 ${
@@ -573,7 +680,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     }`}
                   />
                   {errors.consentText && (
-                    <p className="mt-1 text-rose-600">{errors.consentText}</p>
+                    <p id={`${fieldIds.consent}-err`} className="mt-1 text-rose-600">{errors.consentText}</p>
                   )}
                 </div>
               </div>
@@ -624,13 +731,14 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     required
                     value={form.durationMinutes}
                     aria-invalid={Boolean(errors.durationMinutes)}
+                    aria-describedby={errors.durationMinutes ? `${fieldIds.duration}-err` : undefined}
                     onChange={(e) => updateField('durationMinutes', e.target.value)}
                     className={`w-full px-3 py-2 border rounded-lg text-slate-900 tabular-nums ${
                       errors.durationMinutes ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
                     }`}
                   />
                   {errors.durationMinutes && (
-                    <p className="mt-1 text-rose-600">{errors.durationMinutes}</p>
+                    <p id={`${fieldIds.duration}-err`} className="mt-1 text-rose-600">{errors.durationMinutes}</p>
                   )}
                 </div>
 
@@ -648,13 +756,14 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     required
                     value={form.targetResponses}
                     aria-invalid={Boolean(errors.targetResponses)}
+                    aria-describedby={errors.targetResponses ? `${fieldIds.responses}-err` : undefined}
                     onChange={(e) => updateField('targetResponses', e.target.value)}
                     className={`w-full px-3 py-2 border rounded-lg text-slate-900 tabular-nums ${
                       errors.targetResponses ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
                     }`}
                   />
                   {errors.targetResponses && (
-                    <p className="mt-1 text-rose-600">{errors.targetResponses}</p>
+                    <p id={`${fieldIds.responses}-err`} className="mt-1 text-rose-600">{errors.targetResponses}</p>
                   )}
                 </div>
               </div>
@@ -673,10 +782,17 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                       id={fieldIds.faculty}
                       type="text"
                       value={form.targetFaculty}
+                      aria-invalid={Boolean(errors.targetFaculty)}
+                      aria-describedby={errors.targetFaculty ? `${fieldIds.faculty}-err` : undefined}
                       onChange={(e) => updateField('targetFaculty', e.target.value)}
                       placeholder="VD: Khoa học Giáo dục"
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-900"
+                      className={`w-full px-2.5 py-1.5 border rounded-lg text-slate-900 ${
+                        errors.targetFaculty ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                      }`}
                     />
+                    {errors.targetFaculty && (
+                      <p id={`${fieldIds.faculty}-err`} className="mt-1 text-rose-600">{errors.targetFaculty}</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor={fieldIds.major} className="block font-medium text-slate-700 mb-1">
@@ -686,10 +802,17 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                       id={fieldIds.major}
                       type="text"
                       value={form.targetMajor}
+                      aria-invalid={Boolean(errors.targetMajor)}
+                      aria-describedby={errors.targetMajor ? `${fieldIds.major}-err` : undefined}
                       onChange={(e) => updateField('targetMajor', e.target.value)}
                       placeholder="VD: Giáo dục học"
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-900"
+                      className={`w-full px-2.5 py-1.5 border rounded-lg text-slate-900 ${
+                        errors.targetMajor ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                      }`}
                     />
+                    {errors.targetMajor && (
+                      <p id={`${fieldIds.major}-err`} className="mt-1 text-rose-600">{errors.targetMajor}</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor={fieldIds.year} className="block font-medium text-slate-700 mb-1">
@@ -703,12 +826,15 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                       step={1}
                       value={form.targetAcademicYear}
                       aria-invalid={Boolean(errors.targetAcademicYear)}
+                      aria-describedby={errors.targetAcademicYear ? `${fieldIds.year}-err` : undefined}
                       onChange={(e) => updateField('targetAcademicYear', e.target.value)}
                       placeholder="Tất cả"
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-900 tabular-nums"
+                      className={`w-full px-2.5 py-1.5 border rounded-lg text-slate-900 tabular-nums ${
+                        errors.targetAcademicYear ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                      }`}
                     />
                     {errors.targetAcademicYear && (
-                      <p className="mt-1 text-rose-600">{errors.targetAcademicYear}</p>
+                      <p id={`${fieldIds.year}-err`} className="mt-1 text-rose-600">{errors.targetAcademicYear}</p>
                     )}
                   </div>
                   <div>
@@ -720,17 +846,22 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                       type="datetime-local"
                       value={form.deadlineLocal}
                       aria-invalid={Boolean(errors.deadlineLocal)}
+                      aria-describedby={errors.deadlineLocal ? `${fieldIds.deadline}-err` : undefined}
                       onChange={(e) => updateField('deadlineLocal', e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-900"
+                      className={`w-full px-2.5 py-1.5 border rounded-lg text-slate-900 ${
+                        errors.deadlineLocal ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                      }`}
                     />
                     {errors.deadlineLocal && (
-                      <p className="mt-1 text-rose-600">{errors.deadlineLocal}</p>
+                      <p id={`${fieldIds.deadline}-err`} className="mt-1 text-rose-600">{errors.deadlineLocal}</p>
                     )}
                   </div>
                 </div>
                 <div>
                   <label htmlFor={fieldIds.secretCode} className="block font-medium text-slate-700 mb-1">
-                    Mã xác nhận cuối form (tùy chọn — để trống để tự sinh 12 ký tự Base32 CSPRNG)
+                    {draftRecord
+                      ? 'Mã xác nhận cuối form (6–100 ký tự A-Z, 0-9, -, _ — để trống để giữ nguyên mã hiện tại)'
+                      : 'Mã xác nhận cuối form (tùy chọn, 6–100 ký tự A-Z, 0-9, -, _ — để trống để tự sinh 12 ký tự Base32 CSPRNG)'}
                   </label>
                   <input
                     id={fieldIds.secretCode}
@@ -739,10 +870,17 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     autoCapitalize="none"
                     spellCheck={false}
                     value={form.secretCompletionCode}
+                    aria-invalid={Boolean(errors.secretCompletionCode)}
+                    aria-describedby={errors.secretCompletionCode ? `${fieldIds.secretCode}-err` : undefined}
                     onChange={(e) => updateField('secretCompletionCode', e.target.value)}
-                    placeholder="Tự động sinh mã bảo mật nếu để trống"
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-slate-900 font-mono"
+                    placeholder={draftRecord ? 'Để trống để giữ nguyên mã cũ' : 'Tự động sinh mã bảo mật nếu để trống'}
+                    className={`w-full px-3 py-1.5 border rounded-lg text-slate-900 font-mono ${
+                      errors.secretCompletionCode ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {errors.secretCompletionCode && (
+                    <p id={`${fieldIds.secretCode}-err`} className="mt-1 text-rose-600">{errors.secretCompletionCode}</p>
+                  )}
                 </div>
               </fieldset>
 
@@ -884,6 +1022,19 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                         {formatVnd(serverQuote.totalBudget)}
                       </span>
                     </div>
+                  </div>
+                ) : quoteError || !isQuoting ? (
+                  <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>{quoteError ?? 'Chưa có báo giá chính thức từ máy chủ.'}</span>
+                    {draftRecord && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshServerQuote(draftRecord.durationMinutes, draftRecord.targetResponses)}
+                        className="px-3 py-1.5 rounded-md bg-white border border-rose-300 text-rose-900 hover:bg-rose-100 font-semibold"
+                      >
+                        Thử lấy lại báo giá
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-indigo-800 py-2">

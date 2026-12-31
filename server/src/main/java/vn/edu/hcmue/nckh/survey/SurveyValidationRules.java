@@ -6,6 +6,7 @@ import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.regex.Pattern;
 
 /**
  * Shared validation constants and helpers mirroring src/services/survey/surveyValidation.ts 1:1.
@@ -24,9 +25,12 @@ public final class SurveyValidationRules {
     public static final int ACADEMIC_YEAR_MAX = 6;
     public static final int BATCH_MIN = 1;
     public static final int BATCH_MAX = 99;
+    public static final int SECRET_CODE_MIN = 6;
     public static final int SECRET_CODE_MAX = 100;
     public static final int MIN_DEADLINE_LEAD_HOURS = 1;
     public static final int MAX_DEADLINE_DAYS = 180;
+
+    private static final Pattern CUSTOM_SECRET_CODE_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{6,100}$");
 
     private static final String BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     private static final int GENERATED_CODE_LENGTH = 12; // 60-bit entropy per EXTERNAL_FORM_SPIKE.md
@@ -153,9 +157,11 @@ public final class SurveyValidationRules {
         if (code == null) {
             return generateCompletionCode();
         }
-        if (code.length() > SECRET_CODE_MAX) {
+        if (code.length() < SECRET_CODE_MIN || code.length() > SECRET_CODE_MAX
+                || !CUSTOM_SECRET_CODE_PATTERN.matcher(code).matches()) {
             throw new BusinessException(
-                    "Mã xác nhận hoàn thành không được vượt quá " + SECRET_CODE_MAX + " ký tự.",
+                    "Mã xác nhận hoàn thành phải từ " + SECRET_CODE_MIN + " đến " + SECRET_CODE_MAX
+                            + " ký tự và chỉ gồm chữ cái, số, dấu gạch nối (-) hoặc gạch dưới (_).",
                     HttpStatus.BAD_REQUEST,
                     "INVALID_COMPLETION_CODE_FORMAT"
             );

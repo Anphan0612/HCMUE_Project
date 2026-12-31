@@ -91,5 +91,12 @@ class SurveyValidationRulesTest {
         assertThat(generated).hasSize(100);
         assertThat(SurveyValidationRules.resolveOrGenerateCompletionCode("  CUSTOM_CODE_01  "))
                 .isEqualTo("CUSTOM_CODE_01");
+
+        for (String badCode : new String[]{"1", "short", "bad space", "bad!@#code", "a".repeat(101)}) {
+            assertThatThrownBy(() -> SurveyValidationRules.resolveOrGenerateCompletionCode(badCode))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode")
+                    .isEqualTo("INVALID_COMPLETION_CODE_FORMAT");
+        }
     }
 }
