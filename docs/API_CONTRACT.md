@@ -112,10 +112,10 @@ Toàn bộ phép tính tiền sử dụng **số nguyên VND (`BIGINT`/`long`)**
 
 | Method & Path | Quyền yêu cầu | Mô tả |
 |---|---|---|
-| `GET /api/pricing/active` | `STUDENT` / `LECTURER` / `ADMIN` (đã qua MFA) | Xem cấu hình bảng giá S/M/L hiện hành (kèm `reward`/`platformFee` tính sẵn theo từng bậc). |
+| `GET /api/pricing/active` | `STUDENT` / `LECTURER` / `ADMIN` (đã qua MFA) | Xem cấu hình bảng giá S/M/L hiện hành qua `PublicPricingConfigResponse` (kèm `reward`/`platformFee` tính sẵn theo từng bậc; **không trả** `createdBy`, `createdByEmail`, `changeReason` của admin). |
 | `POST /api/pricing/quote` | `STUDENT` / `LECTURER` / `ADMIN` (đã qua MFA, CSRF bắt buộc) | Báo giá `{ durationMinutes, targetResponses }`; trả `PricingQuoteResponse` gồm snapshot phiên bản, bậc `S`/`M`/`L`, `P`/`R`/`F` và tổng ngân sách. |
-| `GET /api/admin/pricing` | `ROLE_ADMIN` (đã qua MFA) | Xem cấu hình bảng giá hiện hành phục vụ quản trị. |
+| `GET /api/admin/pricing` | `ROLE_ADMIN` (đã qua MFA) | Xem đầy đủ cấu hình bảng giá hiện hành (`PricingConfigResponse`) phục vụ quản trị. |
 | `PUT /api/admin/pricing` | `ROLE_ADMIN` (đã qua MFA, CSRF bắt buộc) | Phát hành phiên bản bảng giá mới (append-only, khóa `pg_advisory_xact_lock`, ghi `PRICING_CONFIG_UPDATED` vào `audit_logs`). Không làm đổi snapshot giá của các khảo sát cũ đã tạo. |
 | `GET /api/admin/pricing/history` | `ROLE_ADMIN` (đã qua MFA) | Lịch sử các phiên bản bảng giá phân trang (`size <= 100`, mới nhất trước). |
 
-- **Mã lỗi chính:** `DURATION_NOT_SUPPORTED` (`400`, thời lượng hoặc `tierLMaxMinutes > 20`), `INVALID_DURATION` (`400`, `< 1`), `INVALID_TARGET_RESPONSES` (`400`, `< 10`), `TARGET_RESPONSES_EXCEEDS_LIMIT` (`400`, `> 100000`), `INVALID_PRICING_CONFIG` (`400`, vi phạm `S <= M <= L`, giá ngoài `1..10.000.000đ`, bps ngoài `0..10000`, mốc thời lượng không hợp lệ), `AMOUNT_OVERFLOW` (`400`, tràn số học `long`), `VALIDATION_ERROR` (`400`, lý do `< 3` hoặc `> 500` ký tự).
+- **Mã lỗi chính:** `DURATION_NOT_SUPPORTED` (`400`, thời lượng hoặc `tierLMaxMinutes > 20`, hoặc vượt ngưỡng `tierLMaxMinutes` hiện hành), `INVALID_DURATION` (`400`, `< 1`), `INVALID_TARGET_RESPONSES` (`400`, `< 10`), `TARGET_RESPONSES_EXCEEDS_LIMIT` (`400`, `> 100000`), `INVALID_PRICING_CONFIG` (`400`, vi phạm `S <= M <= L`, giá ngoài `1..10.000.000đ`, bps ngoài `0..10000`, mốc thời lượng không hợp lệ), `INVALID_JSON_PAYLOAD` (`400`, JSON không hợp lệ hoặc truyền số thập phân vào trường số nguyên khi đã tắt `accept-float-as-int`), `AMOUNT_OVERFLOW` (`400`, tràn số học `long`), `VALIDATION_ERROR` (`400`, lý do `< 3` hoặc `> 500` ký tự).

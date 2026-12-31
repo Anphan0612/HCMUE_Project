@@ -7,8 +7,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.pricing.dto.PricingConfigResponse;
+import vn.edu.hcmue.nckh.pricing.dto.PricingQuoteRequest;
 import vn.edu.hcmue.nckh.pricing.dto.PricingQuoteResponse;
+import vn.edu.hcmue.nckh.pricing.dto.PublicPricingConfigResponse;
 import vn.edu.hcmue.nckh.pricing.dto.UpdatePricingConfigRequest;
+import vn.edu.hcmue.nckh.survey.Survey;
+import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -92,7 +96,72 @@ class PricingEngineTest {
                     BusinessException be = (BusinessException) ex;
                     assertThat(be.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(be.getErrorCode()).isEqualTo("DURATION_NOT_SUPPORTED");
+                    assertThat(be.getMessage()).contains("20 phút");
                 });
+    }
+
+    @Test
+    void rejectsDurationExceedingConfiguredTierLCutoffBelowTwenty() {
+        PricingConfigRecord cappedConfig = new PricingConfigRecord(
+                3L, 3, true, "VND",
+                5, 10, 15,
+                5_000L, 10_000L, 20_000L,
+                6_000, "HALF_UP_1_VND",
+                "Tighter L cap",
+                null, null, Instant.EPOCH
+        );
+
+        assertThatThrownBy(() -> engine.calculateQuote(cappedConfig, 16, 10))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(be.getErrorCode()).isEqualTo("DURATION_NOT_SUPPORTED");
+                    assertThat(be.getMessage()).contains("15 phút").doesNotContain("trên 20 phút");
+                });
+    }
+
+    @Test
+    void rejectsMissingConfigNonPositivePriceAndOutOfRangeBps() {
+        assertThatThrownBy(() -> engine.calculateQuote(null, 5, 10))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("PRICING_CONFIG_MISSING"));
+
+        PricingConfigRecord zeroPriceConfig = new PricingConfigRecord(
+                4L, 4, true, "VND",
+                5, 10, 20,
+                0L, 10_000L, 20_000L,
+                6_000, "HALF_UP_1_VND",
+                "Zero price test",
+                null, null, Instant.EPOCH
+        );
+        assertThatThrownBy(() -> engine.calculateQuote(zeroPriceConfig, 5, 10))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("INVALID_PRICING_CONFIG"));
+
+        assertThatThrownBy(() -> engine.calculateRewardPerResponse(5_000L, -1))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("INVALID_PRICING_CONFIG"));
+        assertThatThrownBy(() -> engine.calculateRewardPerResponse(5_000L, 10_001))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("INVALID_PRICING_CONFIG"));
+    }
+
+    @Test
+    void calculatesMaximumValidBoundaryWithoutOverflow() {
+        PricingConfigRecord maxConfig = new PricingConfigRecord(
+                5L, 5, true, "VND",
+                5, 10, 20,
+                10_000_000L, 10_000_000L, 10_000_000L,
+                6_000, "HALF_UP_1_VND",
+                "Max valid boundary",
+                null, null, Instant.EPOCH
+        );
+
+        PricingQuote quote = engine.calculateQuote(maxConfig, 20, 100_000);
+        assertThat(quote.totalBudget()).isEqualTo(1_000_000_000_000L);
+        assertThat(quote.totalRewardBudget()).isEqualTo(600_000_000_000L);
+        assertThat(quote.totalPlatformFee()).isEqualTo(400_000_000_000L);
     }
 
     @Test
@@ -179,8 +248,15 @@ class PricingEngineTest {
                 PricingConfigRecord.class,
                 PricingQuote.class,
                 PricingConfigResponse.class,
+                PublicPricingConfigResponse.class,
+                PricingQuoteRequest.class,
                 PricingQuoteResponse.class,
-                UpdatePricingConfigRequest.class
+                UpdatePricingConfigRequest.class,
+                PricingConfigService.class,
+                PricingController.class,
+                AdminPricingController.class,
+                Survey.class,
+                SurveyResponse.class
         );
 
         for (Class<?> type : pricingTypes) {

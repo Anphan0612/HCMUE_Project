@@ -74,7 +74,10 @@ CREATE INDEX IF NOT EXISTS idx_surveys_pricing_config
     ON surveys (pricing_config_id);
 
 UPDATE surveys
-SET platform_fee_per_response = GREATEST(price_per_response - reward_per_response, 0),
+SET platform_fee_per_response = COALESCE(
+        platform_fee_per_response,
+        GREATEST(price_per_response - reward_per_response, 0)
+    ),
     pricing_tier = COALESCE(
         pricing_tier,
         CASE

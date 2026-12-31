@@ -37,13 +37,13 @@
 ## 3. API & UI Scope
 
 - Authenticated business endpoints (excluding `ROLE_ADMIN_MFA_PENDING`):
-  - `GET /api/pricing/active`
-  - `POST /api/pricing/quote`
+  - `GET /api/pricing/active` (returns `PublicPricingConfigResponse` — explicitly omits `createdBy`, `createdByEmail`, and `changeReason`)
+  - `POST /api/pricing/quote` (strict integer JSON via `spring.jackson.deserialization.accept-float-as-int: false`, returning `400 INVALID_JSON_PAYLOAD` on fractional numbers)
 - Admin endpoints (`ROLE_ADMIN` with MFA, CSRF required for `PUT`):
   - `GET /api/admin/pricing`
   - `PUT /api/admin/pricing`
   - `GET /api/admin/pricing/history`
-- `SurveyService.createSurvey` quotes active pricing BEFORE holding wallet budget and persists immutable snapshot fields; `SurveyResponse` exposes snapshot fields while preserving `secretCompletionCode` redaction.
+- `SurveyService.createSurvey` quotes active pricing BEFORE holding wallet budget and persists immutable snapshot fields (`updatable = false` at ORM level); `SurveyResponse` exposes snapshot fields while preserving `secretCompletionCode` redaction.
 - Admin UI adds a **Bảng giá** tab in `src/components/AdminManagementPanel.tsx` with `BigInt` live preview and version history table.
 
 ---

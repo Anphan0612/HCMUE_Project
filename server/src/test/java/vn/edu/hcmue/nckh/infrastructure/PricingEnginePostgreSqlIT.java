@@ -10,6 +10,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.SimpleMailMessage;
@@ -25,7 +26,9 @@ import vn.edu.hcmue.nckh.auth.AuthCookieHelper;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserRepository;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -220,7 +223,7 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
 
-        // Student can view active pricing, forbidden from admin pricing
+        // Student can view active pricing, forbidden from admin pricing, and admin metadata is NOT leaked
         Cookie studentSession = loginStudent("pricing-student@example.invalid", "Pricing Student");
         mvc.perform(get("/api/pricing/active").cookie(studentSession))
                 .andExpect(status().isOk())
@@ -231,7 +234,10 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(jsonPath("$.data.priceSVnd").value(5000))
                 .andExpect(jsonPath("$.data.priceMVnd").value(10000))
                 .andExpect(jsonPath("$.data.priceLVnd").value(20000))
-                .andExpect(jsonPath("$.data.rewardRateBps").value(6000));
+                .andExpect(jsonPath("$.data.rewardRateBps").value(6000))
+                .andExpect(jsonPath("$.data.createdBy").doesNotExist())
+                .andExpect(jsonPath("$.data.createdByEmail").doesNotExist())
+                .andExpect(jsonPath("$.data.changeReason").doesNotExist());
 
         mvc.perform(get("/api/admin/pricing").cookie(studentSession))
                 .andExpect(status().isForbidden())
@@ -293,6 +299,23 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(jsonPath("$.data.pricePerResponse").value(20000))
                 .andExpect(jsonPath("$.data.totalBudget").value(200000));
 
+        // Missing CSRF token on POST /api/pricing/quote is rejected
+        mvc.perform(post("/api/pricing/quote")
+                        .cookie(xsrf, studentSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"durationMinutes\":5,\"targetResponses\":10}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+
+        // Fractional JSON number rejected (accept-float-as-int: false)
+        mvc.perform(post("/api/pricing/quote")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"durationMinutes\":20.9,\"targetResponses\":10}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_JSON_PAYLOAD"));
+
         // >20 min rejected at quote endpoint
         mvc.perform(post("/api/pricing/quote")
                         .cookie(xsrf, studentSession)
@@ -348,7 +371,8 @@ class PricingEnginePostgreSqlIT {
                                   "description": "Snapshot check v1",
                                   "externalFormUrl": "https://forms.example.invalid/v1",
                                   "durationMinutes": 10,
-                                  "targetResponses": 20
+                                  "targetResponses": 20,
+                                  "secretCompletionCode": "V1-PAYOUT-CODE-123"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -363,7 +387,7 @@ class PricingEnginePostgreSqlIT {
         long survey1Id = objectMapper.readTree(survey1Res.getResponse().getContentAsString()).at("/data/id").asLong();
 
         // 2. Verified admin updates pricing to v2 with non-round M price (12001 VND, 6500 bps)
-        provisionAdmin();
+        User admin = provisionAdmin();
         Cookie adminSession = enrollAndVerifyAdmin();
         mvc.perform(put("/api/admin/pricing")
                         .cookie(xsrf, adminSession)
@@ -383,7 +407,16 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(jsonPath("$.data.tierMRewardVnd").value(7801))
                 .andExpect(jsonPath("$.data.tierMPlatformFeeVnd").value(4200));
 
-        // 3. History lists [v2, v1] and audit_logs contains PRICING_CONFIG_UPDATED
+        // 2b. Student reading GET /api/pricing/active after v2 still sees NO admin email/ID/reason (SR-01)
+        mvc.perform(get("/api/pricing/active").cookie(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(2))
+                .andExpect(jsonPath("$.data.priceMVnd").value(12001))
+                .andExpect(jsonPath("$.data.createdBy").doesNotExist())
+                .andExpect(jsonPath("$.data.createdByEmail").doesNotExist())
+                .andExpect(jsonPath("$.data.changeReason").doesNotExist());
+
+        // 3. History lists [v2, v1] and audit_logs contains PRICING_CONFIG_UPDATED with full metadata
         mvc.perform(get("/api/admin/pricing/history").cookie(adminSession))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(2))
@@ -392,11 +425,16 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(jsonPath("$.data.items[1].version").value(1))
                 .andExpect(jsonPath("$.data.items[1].active").value(false));
 
-        Integer auditCount = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM audit_logs WHERE action = 'PRICING_CONFIG_UPDATED' AND reason = 'Pilot Q2 adjustment'",
-                Integer.class
+        Map<String, Object> auditRow = jdbc.queryForMap(
+                "SELECT actor_user_id, client_ip, metadata_json FROM audit_logs WHERE action = 'PRICING_CONFIG_UPDATED' AND reason = 'Pilot Q2 adjustment'"
         );
-        assertThat(auditCount).isEqualTo(1);
+        assertThat(((Number) auditRow.get("actor_user_id")).longValue()).isEqualTo(admin.getId());
+        assertThat((String) auditRow.get("client_ip")).isNotBlank();
+        JsonNode meta = objectMapper.readTree((String) auditRow.get("metadata_json"));
+        assertThat(meta.get("previousVersion").asInt()).isEqualTo(1);
+        assertThat(meta.get("newVersion").asInt()).isEqualTo(2);
+        assertThat(meta.get("newPriceMVnd").asLong()).isEqualTo(12001L);
+        assertThat(meta.get("newRewardRateBps").asInt()).isEqualTo(6500);
 
         // 4. Existing Survey #1 retains immutable v1 snapshot in API & PostgreSQL
         mvc.perform(get("/api/surveys/" + survey1Id).cookie(studentSession))
@@ -414,6 +452,24 @@ class PricingEnginePostgreSqlIT {
                 survey1Id
         );
         assertThat(rawV1Version).isEqualTo(1);
+
+        // 4b. Submitting to Survey #1 (created under v1) after v2 activates pays v1 reward (6000 VND, not 7801)
+        Cookie respondentSession = loginStudent("payout-student@example.invalid", "Payout Student");
+        User respondent = userRepository.findByEmail("payout-student@example.invalid").orElseThrow();
+        mvc.perform(post("/api/surveys/" + survey1Id + "/submit")
+                        .cookie(xsrf, respondentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(respondent.getId()))
+                        .param("completionCode", "V1-PAYOUT-CODE-123")
+                        .param("durationSeconds", "300"))
+                .andExpect(status().isOk());
+
+        Long respondentBalance = jdbc.queryForObject(
+                "SELECT available_balance FROM wallets WHERE user_id = ?",
+                Long.class,
+                respondent.getId()
+        );
+        assertThat(respondentBalance).isEqualTo(6_000L);
 
         // 5. New Survey #2 uses v2 snapshot
         mvc.perform(post("/api/surveys?creatorId=" + student.getId())
@@ -444,6 +500,39 @@ class PricingEnginePostgreSqlIT {
         provisionAdmin();
         Cookie adminSession = enrollAndVerifyAdmin();
         Cookie xsrf = fetchCsrfCookie();
+
+        // Missing CSRF token on PUT /api/admin/pricing is rejected
+        mvc.perform(put("/api/admin/pricing")
+                        .cookie(xsrf, adminSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "priceSVnd": 5000,
+                                  "priceMVnd": 10000,
+                                  "priceLVnd": 20000,
+                                  "rewardRateBps": 6000,
+                                  "reason": "Missing CSRF check"
+                                }
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("CSRF_TOKEN_INVALID"));
+
+        // Fractional JSON price rejected (accept-float-as-int: false)
+        mvc.perform(put("/api/admin/pricing")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "priceSVnd": 5000.9,
+                                  "priceMVnd": 10000,
+                                  "priceLVnd": 20000,
+                                  "rewardRateBps": 6000,
+                                  "reason": "Float rejected check"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_JSON_PAYLOAD"));
 
         mvc.perform(put("/api/admin/pricing")
                         .cookie(xsrf, adminSession)
@@ -577,10 +666,85 @@ class PricingEnginePostgreSqlIT {
         );
         assertThat(activeCount).isEqualTo(1);
 
-        Integer auditCount = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM audit_logs WHERE action = 'PRICING_CONFIG_UPDATED'",
-                Integer.class
+        List<String> configReasons = jdbc.queryForList(
+                "SELECT change_reason FROM pricing_configs WHERE version IN (2, 3) ORDER BY version ASC",
+                String.class
         );
-        assertThat(auditCount).isEqualTo(2);
+        assertThat(configReasons).containsExactlyInAnyOrder("Concurrent update A", "Concurrent update B");
+
+        List<Map<String, Object>> auditRows = jdbc.queryForList(
+                "SELECT reason, metadata_json FROM audit_logs WHERE action = 'PRICING_CONFIG_UPDATED' ORDER BY id ASC"
+        );
+        assertThat(auditRows).hasSize(2);
+        List<String> auditReasons = new ArrayList<>();
+        List<String> transitions = new ArrayList<>();
+        for (Map<String, Object> row : auditRows) {
+            auditReasons.add((String) row.get("reason"));
+            JsonNode meta = objectMapper.readTree((String) row.get("metadata_json"));
+            transitions.add(meta.get("previousVersion").asInt() + "->" + meta.get("newVersion").asInt());
+        }
+        assertThat(auditReasons).containsExactlyInAnyOrder("Concurrent update A", "Concurrent update B");
+        assertThat(transitions).containsExactlyInAnyOrder("1->2", "2->3");
+    }
+
+    @Test
+    void databaseConstraintsRejectInvalidPricingAndSupportLegacySurveyInserts() {
+        // 1. Partial unique index rejects second active pricing_configs row
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO pricing_configs (
+                    version, is_active, currency_code,
+                    tier_s_max_minutes, tier_m_max_minutes, tier_l_max_minutes,
+                    price_s_vnd, price_m_vnd, price_l_vnd,
+                    reward_rate_bps, rounding_mode, change_reason
+                )
+                VALUES (99, TRUE, 'VND', 5, 10, 20, 5000, 10000, 20000, 6000, 'HALF_UP_1_VND', 'Duplicate active')
+                """
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // 2. CHECK constraint rejects tier_l_max_minutes > 20
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO pricing_configs (
+                    version, is_active, currency_code,
+                    tier_s_max_minutes, tier_m_max_minutes, tier_l_max_minutes,
+                    price_s_vnd, price_m_vnd, price_l_vnd,
+                    reward_rate_bps, rounding_mode, change_reason
+                )
+                VALUES (98, FALSE, 'VND', 5, 10, 21, 5000, 10000, 20000, 6000, 'HALF_UP_1_VND', 'Over 20m cap')
+                """
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // 3. CHECK constraint rejects reward_per_response > price_per_response on surveys
+        User creator = new User();
+        creator.setEmail("constraint-check@example.invalid");
+        creator.setFullName("Constraint User");
+        creator.setRole("STUDENT");
+        creator.setAccountStatus("ACTIVE");
+        User savedCreator = userRepository.saveAndFlush(creator);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO surveys (creator_id, title, external_form_url, duration_minutes, target_responses, current_responses,
+                                     price_per_response, reward_per_response, total_budget, status, created_at, updated_at)
+                VALUES (?, 'Bad Pricing Survey', 'https://forms.example.invalid/bad', 5, 10, 0,
+                        5000, 6000, 50000, 'ACTIVE', clock_timestamp(), clock_timestamp())
+                """,
+                savedCreator.getId()
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // 4. Legacy-shape INSERT omitting all 6 new snapshot columns succeeds cleanly
+        Long legacyId = jdbc.queryForObject(
+                """
+                INSERT INTO surveys (creator_id, title, external_form_url, duration_minutes, target_responses, current_responses,
+                                     price_per_response, reward_per_response, total_budget, status, created_at, updated_at)
+                VALUES (?, 'Legacy Shape Survey', 'https://forms.example.invalid/legacy', 5, 10, 0,
+                        5000, 3000, 50000, 'PENDING_APPROVAL', clock_timestamp(), clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                savedCreator.getId()
+        );
+        assertThat(legacyId).isNotNull();
     }
 }

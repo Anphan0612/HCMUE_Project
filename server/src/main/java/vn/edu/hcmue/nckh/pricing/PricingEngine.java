@@ -73,9 +73,16 @@ public class PricingEngine {
                     "INVALID_DURATION"
             );
         }
-        if (durationMinutes > MAX_SUPPORTED_DURATION_MINUTES || durationMinutes > config.tierLMaxMinutes()) {
+        if (durationMinutes > MAX_SUPPORTED_DURATION_MINUTES) {
             throw new BusinessException(
                     "Chưa hỗ trợ khảo sát có thời lượng trên 20 phút khi chưa có chính sách giá tương ứng.",
+                    HttpStatus.BAD_REQUEST,
+                    "DURATION_NOT_SUPPORTED"
+            );
+        }
+        if (durationMinutes > config.tierLMaxMinutes()) {
+            throw new BusinessException(
+                    "Thời lượng khảo sát vượt quá ngưỡng tối đa hiện hành (" + config.tierLMaxMinutes() + " phút).",
                     HttpStatus.BAD_REQUEST,
                     "DURATION_NOT_SUPPORTED"
             );

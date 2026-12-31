@@ -33,31 +33,31 @@ public class Survey {
     @Column(nullable = false)
     private Integer currentResponses = 0;
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long pricePerResponse; // P
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long rewardPerResponse; // R
 
-    @Column(name = "platform_fee_per_response")
+    @Column(name = "platform_fee_per_response", updatable = false)
     private Long platformFeePerResponse; // F = P - R
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long totalBudget;
 
-    @Column(name = "pricing_config_id")
+    @Column(name = "pricing_config_id", updatable = false)
     private Long pricingConfigId;
 
-    @Column(name = "pricing_config_version")
+    @Column(name = "pricing_config_version", updatable = false)
     private Integer pricingConfigVersion;
 
-    @Column(name = "pricing_tier", length = 8)
+    @Column(name = "pricing_tier", length = 8, updatable = false)
     private String pricingTier;
 
-    @Column(name = "reward_rate_bps_snapshot")
+    @Column(name = "reward_rate_bps_snapshot", updatable = false)
     private Integer rewardRateBpsSnapshot;
 
-    @Column(name = "pricing_snapshot_at")
+    @Column(name = "pricing_snapshot_at", updatable = false)
     private Instant pricingSnapshotAt;
 
     @Column(nullable = false)

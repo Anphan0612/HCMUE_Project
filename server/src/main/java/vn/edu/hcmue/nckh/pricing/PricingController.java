@@ -10,9 +10,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
-import vn.edu.hcmue.nckh.pricing.dto.PricingConfigResponse;
 import vn.edu.hcmue.nckh.pricing.dto.PricingQuoteRequest;
 import vn.edu.hcmue.nckh.pricing.dto.PricingQuoteResponse;
+import vn.edu.hcmue.nckh.pricing.dto.PublicPricingConfigResponse;
 
 @RestController
 @RequestMapping("/api/pricing")
@@ -26,9 +26,9 @@ public class PricingController {
     }
 
     @GetMapping("/active")
-    @Operation(summary = "Xem cấu hình bảng giá S/M/L đang áp dụng")
-    public ResponseEntity<ApiResponse<PricingConfigResponse>> getActivePricing() {
-        return ResponseEntity.ok(ApiResponse.ok(pricingConfigService.getActiveConfig()));
+    @Operation(summary = "Xem cấu hình bảng giá S/M/L đang áp dụng (không lộ thông tin admin nội bộ)")
+    public ResponseEntity<ApiResponse<PublicPricingConfigResponse>> getActivePricing() {
+        return ResponseEntity.ok(ApiResponse.ok(pricingConfigService.getPublicActiveConfig()));
     }
 
     @PostMapping("/quote")

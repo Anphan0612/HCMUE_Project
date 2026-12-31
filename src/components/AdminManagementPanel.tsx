@@ -68,11 +68,18 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const priceLInputId = useId();
   const rewardBpsInputId = useId();
   const pricingReasonInputId = useId();
+  const priceSHintId = useId();
+  const priceMHintId = useId();
+  const priceLHintId = useId();
+  const rewardBpsHintId = useId();
+  const pricingReqSeqRef = useRef(0);
   const [tab, setTab] = useState<Tab>('users');
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [activePricing, setActivePricing] = useState<PricingConfigData | null>(null);
   const [pricingHistory, setPricingHistory] = useState<PricingConfigData[]>([]);
+  const [pricingPage, setPricingPage] = useState(0);
+  const [pricingTotalPages, setPricingTotalPages] = useState(1);
   const [priceSInput, setPriceSInput] = useState('5000');
   const [priceMInput, setPriceMInput] = useState('10000');
   const [priceLInput, setPriceLInput] = useState('20000');
@@ -96,16 +103,29 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     }
   }, [isOpen]);
 
+  const resetTransientState = useCallback(() => {
+    setNewRecoveryCodes([]);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setPricingReason('');
+  }, []);
+
+  const handleClose = useCallback(() => {
+    pricingReqSeqRef.current += 1;
+    resetTransientState();
+    onClose();
+  }, [onClose, resetTransientState]);
+
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
       if (err instanceof AuthApiError) {
         if (err.status === 401 && (err.errorCode === 'UNAUTHORIZED' || err.errorCode === 'ACCOUNT_LOCKED')) {
-          setNewRecoveryCodes([]);
+          resetTransientState();
           onMfaOrSessionLost('session-expired');
           return;
         }
         if (err.errorCode === 'MFA_REQUIRED') {
-          setNewRecoveryCodes([]);
+          resetTransientState();
           onMfaOrSessionLost('mfa-required');
           return;
         }
@@ -114,7 +134,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         setErrorMessage(fallback);
       }
     },
-    [onMfaOrSessionLost]
+    [onMfaOrSessionLost, resetTransientState]
   );
 
   const handleTabChange = (nextTab: Tab) => {
@@ -150,24 +170,51 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     }
   }, [handleApiError]);
 
-  const loadPricing = useCallback(async () => {
+  const loadPricing = useCallback(async (page = 0) => {
+    const seq = ++pricingReqSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
       const [current, history] = await Promise.all([
         fetchAdminPricing(),
-        fetchAdminPricingHistory({ page: 0, size: 20 }),
+        fetchAdminPricingHistory({ page, size: 10 }),
       ]);
+      if (seq !== pricingReqSeqRef.current) return;
       setActivePricing(current);
       setPricingHistory(history.items);
+      setPricingPage(history.page);
+      setPricingTotalPages(Math.max(1, history.totalPages));
       setPriceSInput(String(current.priceSVnd));
       setPriceMInput(String(current.priceMVnd));
       setPriceLInput(String(current.priceLVnd));
       setRewardBpsInput(String(current.rewardRateBps));
     } catch (err) {
+      if (seq !== pricingReqSeqRef.current) return;
       handleApiError(err, 'Không thể tải cấu hình bảng giá.');
     } finally {
-      setLoading(false);
+      if (seq === pricingReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [handleApiError]);
+
+  const loadPricingHistoryPage = useCallback(async (page: number) => {
+    const seq = ++pricingReqSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const history = await fetchAdminPricingHistory({ page, size: 10 });
+      if (seq !== pricingReqSeqRef.current) return;
+      setPricingHistory(history.items);
+      setPricingPage(history.page);
+      setPricingTotalPages(Math.max(1, history.totalPages));
+    } catch (err) {
+      if (seq !== pricingReqSeqRef.current) return;
+      handleApiError(err, 'Không thể tải lịch sử bảng giá.');
+    } finally {
+      if (seq === pricingReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [handleApiError]);
 
@@ -176,7 +223,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     if (tab === 'users') {
       loadUsers();
     } else if (tab === 'pricing') {
-      loadPricing();
+      loadPricing(0);
     } else if (tab === 'audit') {
       loadAuditLogs();
     }
@@ -210,8 +257,8 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       setErrorMessage('Tỷ lệ thưởng phải nằm trong khoảng 0–10000 basis points (0%–100%).');
       return;
     }
-    if (trimmedReason.length < 3) {
-      setErrorMessage('Vui lòng nhập lý do cập nhật bảng giá tối thiểu 3 ký tự.');
+    if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+      setErrorMessage('Vui lòng nhập lý do cập nhật bảng giá từ 3 đến 500 ký tự.');
       return;
     }
 
@@ -226,9 +273,25 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         rewardRateBps: Number(parsedBps),
         reason: trimmedReason,
       });
+      const seq = ++pricingReqSeqRef.current;
+      setActivePricing(result.data);
+      setPriceSInput(String(result.data.priceSVnd));
+      setPriceMInput(String(result.data.priceMVnd));
+      setPriceLInput(String(result.data.priceLVnd));
+      setRewardBpsInput(String(result.data.rewardRateBps));
       setPricingReason('');
       setStatusMessage(result.message);
-      await loadPricing();
+      try {
+        const history = await fetchAdminPricingHistory({ page: 0, size: 10 });
+        if (seq !== pricingReqSeqRef.current) return;
+        setPricingHistory(history.items);
+        setPricingPage(history.page);
+        setPricingTotalPages(Math.max(1, history.totalPages));
+      } catch (refreshErr) {
+        if (seq !== pricingReqSeqRef.current) return;
+        setStatusMessage(null);
+        handleApiError(refreshErr, 'Đã lưu bảng giá mới nhưng chưa tải lại được lịch sử phiên bản.');
+      }
     } catch (err) {
       handleApiError(err, 'Không thể cập nhật cấu hình bảng giá.');
     } finally {
@@ -285,8 +348,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
-        setNewRecoveryCodes([]);
-        onClose();
+        handleClose();
       }}
       className="m-auto w-full max-w-4xl rounded-2xl border border-slate-200 bg-white p-0 shadow-2xl backdrop:bg-slate-900/60"
     >
@@ -302,10 +364,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </div>
         <button
           type="button"
-          onClick={() => {
-            setNewRecoveryCodes([]);
-            onClose();
-          }}
+          onClick={handleClose}
           className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
           aria-label="Đóng bảng quản trị"
         >
@@ -313,11 +372,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
       </div>
 
-      <div className="border-b border-slate-200 bg-slate-50 px-5 py-2 flex items-center gap-2">
+      <div
+        role="tablist"
+        aria-label="Danh mục quản trị"
+        className="border-b border-slate-200 bg-slate-50 px-5 py-2 flex items-center gap-2 overflow-x-auto"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'users'}
           onClick={() => handleTabChange('users')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
             tab === 'users' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -326,8 +391,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'pricing'}
           onClick={() => handleTabChange('pricing')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
             tab === 'pricing' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -336,8 +403,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'audit'}
           onClick={() => handleTabChange('audit')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
             tab === 'audit' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -346,8 +415,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'recovery'}
           onClick={() => handleTabChange('recovery')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
             tab === 'recovery' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -356,7 +427,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         </button>
       </div>
 
-      <div className="max-h-[70vh] overflow-y-auto p-5 space-y-4">
+      <div role="tabpanel" className="max-h-[70vh] overflow-y-auto p-5 space-y-4">
         {errorMessage && (
           <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -398,10 +469,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
               <table className="min-w-full divide-y divide-slate-200 text-xs">
                 <thead className="bg-slate-50 text-left text-slate-600">
                   <tr>
-                    <th className="px-3 py-2 font-semibold">Email / Tên</th>
-                    <th className="px-3 py-2 font-semibold">Vai trò</th>
-                    <th className="px-3 py-2 font-semibold">Trạng thái</th>
-                    <th className="px-3 py-2 font-semibold">Thao tác khóa / mở khóa</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Email / Tên</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Vai trò</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Trạng thái</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Thao tác khóa / mở khóa</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -516,16 +587,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                       id={priceSInputId}
                       type="text"
                       inputMode="numeric"
+                      maxLength={12}
                       required
+                      aria-invalid={previewS === null}
+                      aria-describedby={priceSHintId}
                       value={priceSInput}
                       onChange={(e) => setPriceSInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
-                    {previewS && (
-                      <p className="mt-1 text-[11px] text-slate-600 tabular-nums">
-                        R: {formatVnd(previewS.reward)} · F: {formatVnd(previewS.fee)}
-                      </p>
-                    )}
+                    <p id={priceSHintId} className={`mt-1 text-[11px] tabular-nums ${previewS ? 'text-slate-600' : 'text-red-700'}`}>
+                      {previewS ? `R: ${formatVnd(previewS.reward)} · F: ${formatVnd(previewS.fee)}` : 'Nhập số nguyên 1–10.000.000đ'}
+                    </p>
                   </div>
                   <div>
                     <label htmlFor={priceMInputId} className="block font-semibold text-slate-700 mb-1">
@@ -535,16 +607,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                       id={priceMInputId}
                       type="text"
                       inputMode="numeric"
+                      maxLength={12}
                       required
+                      aria-invalid={previewM === null}
+                      aria-describedby={priceMHintId}
                       value={priceMInput}
                       onChange={(e) => setPriceMInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
-                    {previewM && (
-                      <p className="mt-1 text-[11px] text-slate-600 tabular-nums">
-                        R: {formatVnd(previewM.reward)} · F: {formatVnd(previewM.fee)}
-                      </p>
-                    )}
+                    <p id={priceMHintId} className={`mt-1 text-[11px] tabular-nums ${previewM ? 'text-slate-600' : 'text-red-700'}`}>
+                      {previewM ? `R: ${formatVnd(previewM.reward)} · F: ${formatVnd(previewM.fee)}` : 'Nhập số nguyên 1–10.000.000đ'}
+                    </p>
                   </div>
                   <div>
                     <label htmlFor={priceLInputId} className="block font-semibold text-slate-700 mb-1">
@@ -554,16 +627,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                       id={priceLInputId}
                       type="text"
                       inputMode="numeric"
+                      maxLength={12}
                       required
+                      aria-invalid={previewL === null}
+                      aria-describedby={priceLHintId}
                       value={priceLInput}
                       onChange={(e) => setPriceLInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
-                    {previewL && (
-                      <p className="mt-1 text-[11px] text-slate-600 tabular-nums">
-                        R: {formatVnd(previewL.reward)} · F: {formatVnd(previewL.fee)}
-                      </p>
-                    )}
+                    <p id={priceLHintId} className={`mt-1 text-[11px] tabular-nums ${previewL ? 'text-slate-600' : 'text-red-700'}`}>
+                      {previewL ? `R: ${formatVnd(previewL.reward)} · F: ${formatVnd(previewL.fee)}` : 'Nhập số nguyên 1–10.000.000đ'}
+                    </p>
                   </div>
                   <div>
                     <label htmlFor={rewardBpsInputId} className="block font-semibold text-slate-700 mb-1">
@@ -573,12 +647,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                       id={rewardBpsInputId}
                       type="text"
                       inputMode="numeric"
+                      maxLength={12}
                       required
+                      aria-invalid={parsedBps === null || parsedBps > BPS_DENOMINATOR}
+                      aria-describedby={rewardBpsHintId}
                       value={rewardBpsInput}
                       onChange={(e) => setRewardBpsInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
-                    <p className="mt-1 text-[11px] text-slate-500">6000 bps = 60.00%</p>
+                    <p id={rewardBpsHintId} className={`mt-1 text-[11px] ${parsedBps !== null && parsedBps <= BPS_DENOMINATOR ? 'text-slate-500' : 'text-red-700'}`}>
+                      {parsedBps !== null && parsedBps <= BPS_DENOMINATOR ? '6000 bps = 60.00%' : 'Nhập số nguyên 0–10000 bps'}
+                    </p>
                   </div>
                 </div>
 
@@ -612,11 +691,11 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
                   <thead className="bg-slate-50 text-left text-slate-600">
                     <tr>
-                      <th className="px-3 py-2 font-semibold">Phiên bản</th>
-                      <th className="px-3 py-2 font-semibold">Giá S / M / L</th>
-                      <th className="px-3 py-2 font-semibold">Thưởng</th>
-                      <th className="px-3 py-2 font-semibold">Lý do</th>
-                      <th className="px-3 py-2 font-semibold">Người cập nhật / Thời gian</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Phiên bản</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Giá S / M / L</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Thưởng</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Lý do</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Người cập nhật / Thời gian</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
@@ -655,6 +734,32 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {pricingTotalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-600">
+                  <span>
+                    Trang {pricingPage + 1} / {pricingTotalPages}
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={loading || pricingPage <= 0}
+                      onClick={() => loadPricingHistoryPage(pricingPage - 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Trước
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading || pricingPage + 1 >= pricingTotalPages}
+                      onClick={() => loadPricingHistoryPage(pricingPage + 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Sau
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()}
@@ -664,11 +769,11 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
             <table className="min-w-full divide-y divide-slate-200 text-xs">
               <thead className="bg-slate-50 text-left text-slate-600">
                 <tr>
-                  <th className="px-3 py-2 font-semibold">Thời gian</th>
-                  <th className="px-3 py-2 font-semibold">Hành động</th>
-                  <th className="px-3 py-2 font-semibold">Actor</th>
-                  <th className="px-3 py-2 font-semibold">Target</th>
-                  <th className="px-3 py-2 font-semibold">Lý do</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Thời gian</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Hành động</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Actor</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Target</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Lý do</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">

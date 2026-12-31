@@ -11,6 +11,7 @@ import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.pricing.dto.PricingConfigResponse;
+import vn.edu.hcmue.nckh.pricing.dto.PublicPricingConfigResponse;
 import vn.edu.hcmue.nckh.pricing.dto.UpdatePricingConfigRequest;
 import vn.edu.hcmue.nckh.user.User;
 
@@ -81,6 +82,38 @@ public class PricingConfigService {
     @Transactional(readOnly = true)
     public PricingConfigResponse getActiveConfig() {
         return PricingConfigResponse.from(getActiveConfigRecord(), pricingEngine);
+    }
+
+    /**
+     * Returns active pricing parameters for authenticated STUDENT/LECTURER users
+     * without joining users or exposing admin identity / audit notes.
+     */
+    @Transactional(readOnly = true)
+    public PublicPricingConfigResponse getPublicActiveConfig() {
+        List<PricingConfigRecord> rows = jdbcTemplate.query(
+                """
+                SELECT pc.id, pc.version, pc.is_active, pc.currency_code,
+                       pc.tier_s_max_minutes, pc.tier_m_max_minutes, pc.tier_l_max_minutes,
+                       pc.price_s_vnd, pc.price_m_vnd, pc.price_l_vnd,
+                       pc.reward_rate_bps, pc.rounding_mode,
+                       NULL::varchar AS change_reason,
+                       NULL::bigint AS created_by,
+                       NULL::varchar AS created_by_email,
+                       NULL::timestamptz AS created_at
+                FROM pricing_configs pc
+                WHERE pc.is_active = TRUE
+                LIMIT 1
+                """,
+                this::mapRow
+        );
+        if (rows.isEmpty()) {
+            throw new BusinessException(
+                    "Chưa tìm thấy cấu hình bảng giá đang áp dụng.",
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "PRICING_CONFIG_MISSING"
+            );
+        }
+        return PublicPricingConfigResponse.from(rows.get(0), pricingEngine);
     }
 
     @Transactional(readOnly = true)
