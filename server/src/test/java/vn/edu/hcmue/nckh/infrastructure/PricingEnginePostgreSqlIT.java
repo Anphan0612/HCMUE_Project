@@ -462,8 +462,15 @@ class PricingEnginePostgreSqlIT {
         );
         assertThat(rawV1Version).isEqualTo(1);
 
-        // 4b. Activate Survey #1 (simulating S3-04 approval) and verify payout uses v1 reward (6000 VND, not 7801)
-        jdbc.update("UPDATE surveys SET status = 'ACTIVE' WHERE id = ?", survey1Id);
+        // 4b. Approve Survey #1 via S3-04 moderation (creates hold = 200,000 VND) and verify payout uses v1 reward (6,000 VND, not 7,801)
+        mvc.perform(post("/api/admin/surveys/" + survey1Id + "/approve")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"approve-v1-snapshot-it\",\"note\":\"Approve V1 snapshot IT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
         Cookie respondentSession = loginStudent("payout-student@example.invalid", "Payout Student");
         User respondent = userRepository.findByEmail("payout-student@example.invalid").orElseThrow();
         mvc.perform(post("/api/surveys/" + survey1Id + "/submit")
@@ -480,6 +487,25 @@ class PricingEnginePostgreSqlIT {
                 respondent.getId()
         );
         assertThat(respondentBalance).isEqualTo(6_000L);
+
+        Long creatorPendingAfter = jdbc.queryForObject(
+                "SELECT pending_balance FROM wallets WHERE user_id = ?",
+                Long.class,
+                student.getId()
+        );
+        Long holdRemainingAfter = jdbc.queryForObject(
+                "SELECT wh.remaining_vnd FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?",
+                Long.class,
+                survey1Id
+        );
+        assertThat(creatorPendingAfter).isEqualTo(190_000L);
+        assertThat(holdRemainingAfter).isEqualTo(190_000L);
+        Long platformRevenue = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'",
+                Long.class,
+                survey1Id
+        );
+        assertThat(platformRevenue).isEqualTo(4_000L);
 
         // 5. New Survey #2 uses v2 snapshot
         mvc.perform(post("/api/surveys?creatorId=" + student.getId())

@@ -9,9 +9,10 @@ import {
   UserCheck,
   Lock,
   LogIn,
-  ExternalLink,
-  Pencil,
-  Ban,
+  Eye,
+  Search,
+  ChevronLeft,
+  ChevronRight,
   RefreshCw,
 } from 'lucide-react';
 import { ResearchSurvey } from '../types';
@@ -21,10 +22,16 @@ import {
   type SurveyDraftModalMode,
 } from '../components/SurveyDraftModal';
 import {
-  cancelSurvey,
-  fetchMySurveys,
+  SurveyDetailModal,
+  type SurveyDetailModalMode,
+} from '../components/SurveyDetailModal';
+import { CreatorDashboardSection } from '../components/CreatorDashboardSection';
+import {
+  fetchSurveyCatalog,
   type BackendSurvey,
-  type SurveyStatus,
+  type PagedResult,
+  type SurveyCatalogItem,
+  type SurveyCatalogSort,
 } from '../services/survey/surveyApi';
 import { formatVnd } from '../services/survey/surveyValidation';
 
@@ -40,16 +47,20 @@ interface SurveysPageProps {
   onSessionExpired?: (wasAdmin: boolean) => void;
 }
 
-const STATUS_BADGES: Record<SurveyStatus, { label: string; className: string }> = {
-  DRAFT: { label: 'Bản nháp', className: 'bg-slate-100 text-slate-800 border-slate-300' },
-  PENDING_APPROVAL: { label: 'Chờ duyệt', className: 'bg-amber-50 text-amber-900 border-amber-300' },
-  ACTIVE: { label: 'Đang mở', className: 'bg-emerald-50 text-emerald-900 border-emerald-300' },
-  PAUSED: { label: 'Tạm dừng', className: 'bg-sky-50 text-sky-900 border-sky-300' },
-  COMPLETED: { label: 'Hoàn thành', className: 'bg-indigo-50 text-indigo-900 border-indigo-200' },
-  CLOSED: { label: 'Đã đóng', className: 'bg-slate-200 text-slate-700 border-slate-300' },
-  REJECTED: { label: 'Bị từ chối', className: 'bg-rose-50 text-rose-900 border-rose-300' },
-  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-600 border-slate-300' },
-};
+const CATALOG_PAGE_SIZE = 12;
+
+function formatCatalogDate(iso: string | null | undefined): string {
+  if (!iso) return 'Không giới hạn';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 export const SurveysPage: React.FC<SurveysPageProps> = ({
   surveys,
@@ -81,14 +92,34 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     [setIsCreateModalOpen]
   );
 
-  // Backend-backed creator drafts & pending-approval surveys (S3-03)
-  const [mySurveys, setMySurveys] = useState<BackendSurvey[]>([]);
-  const [mySurveysLoading, setMySurveysLoading] = useState(false);
-  const [mySurveysError, setMySurveysError] = useState<string | null>(null);
-  const [mySurveysNotice, setMySurveysNotice] = useState<string | null>(null);
+  // Authenticated workspace tabs (S3-05)
+  const [workspaceTab, setWorkspaceTab] = useState<'catalog' | 'creator'>('catalog');
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+  const [dashboardNotice, setDashboardNotice] = useState<string | null>(null);
   const [draftModalMode, setDraftModalMode] = useState<SurveyDraftModalMode>('create');
   const [draftModalSurvey, setDraftModalSurvey] = useState<BackendSurvey | null>(null);
-  const [cancellingSurveyId, setCancellingSurveyId] = useState<number | null>(null);
+
+  // Survey Detail Modal (catalog or creator mode)
+  const [detailModalSurveyId, setDetailModalSurveyId] = useState<number | null>(null);
+  const [detailModalMode, setDetailModalMode] = useState<SurveyDetailModalMode>('catalog');
+
+  // Active catalog filter & pagination state
+  const [catalogSearchInput, setCatalogSearchInput] = useState('');
+  const [catalogFacultyInput, setCatalogFacultyInput] = useState('');
+  const [catalogMajorInput, setCatalogMajorInput] = useState('');
+  const [catalogAcademicYear, setCatalogAcademicYear] = useState<string>('');
+  const [catalogPricingTier, setCatalogPricingTier] = useState<'' | 'S' | 'M' | 'L'>('');
+  const [catalogSort, setCatalogSort] = useState<SurveyCatalogSort>('newest');
+  const [catalogEligibleOnly, setCatalogEligibleOnly] = useState(false);
+  const [catalogPage, setCatalogPage] = useState(0);
+  const [appliedCatalogFilters, setAppliedCatalogFilters] = useState({
+    search: '',
+    faculty: '',
+    major: '',
+  });
+  const [catalogData, setCatalogData] = useState<PagedResult<SurveyCatalogItem> | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const isPendingAdminMfa = Boolean(sessionUser?.role === 'ADMIN' && !sessionUser.mfaVerified);
   const isAuthenticated = Boolean(sessionUser && !isPendingAdminMfa);
@@ -102,72 +133,146 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   };
 
   const fillDialogRef = useRef<HTMLDialogElement>(null);
-  const mySurveysReqSeqRef = useRef(0);
+  const catalogReqSeqRef = useRef(0);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
+  const onRequireLoginRef = useRef(onRequireLogin);
+  onRequireLoginRef.current = onRequireLogin;
+  const onRequireAdminMfaRef = useRef(onRequireAdminMfa);
+  onRequireAdminMfaRef.current = onRequireAdminMfa;
+  const sessionUserRoleRef = useRef(sessionUser?.role);
+  sessionUserRoleRef.current = sessionUser?.role;
+  const sessionUserId = sessionUser?.userId ?? null;
+  const prevAuthUserIdRef = useRef<number | null>(isAuthenticated ? sessionUserId : null);
   const fillTitleId = useId();
+  const catalogSearchId = useId();
+  const catalogFacultyId = useId();
+  const catalogMajorId = useId();
+  const catalogYearId = useId();
+  const catalogTierId = useId();
+  const catalogSortId = useId();
 
   const handleSessionExpired = useCallback(() => {
-    const wasAdmin = sessionUser?.role === 'ADMIN';
+    const wasAdmin = sessionUserRoleRef.current === 'ADMIN';
+    catalogReqSeqRef.current += 1;
     setActiveSurveyToFill(null);
-    setMySurveys([]);
-    setMySurveysNotice(null);
-    setMySurveysError(null);
+    setCatalogData(null);
+    setCatalogLoading(false);
+    setCatalogError(null);
+    setDashboardNotice(null);
+    setDetailModalSurveyId(null);
     setDraftModalSurvey(null);
     setShowCreateModal(false);
-    if (onSessionExpired) {
-      onSessionExpired(wasAdmin);
+    if (onSessionExpiredRef.current) {
+      onSessionExpiredRef.current(wasAdmin);
       return;
     }
-    if (wasAdmin && onRequireAdminMfa) {
-      onRequireAdminMfa();
+    if (wasAdmin && onRequireAdminMfaRef.current) {
+      onRequireAdminMfaRef.current();
       return;
     }
-    onRequireLogin();
-  }, [sessionUser, onSessionExpired, onRequireAdminMfa, onRequireLogin, setShowCreateModal]);
+    onRequireLoginRef.current();
+  }, [setShowCreateModal]);
 
-  const loadMySurveys = useCallback(async () => {
-    const seq = ++mySurveysReqSeqRef.current;
-    if (!isAuthenticated) {
-      setMySurveys([]);
-      setMySurveysError(null);
+  const loadCatalog = useCallback(async () => {
+    const seq = ++catalogReqSeqRef.current;
+    if (!isAuthenticated || sessionUserId === null) {
+      setCatalogData(null);
+      setCatalogLoading(false);
+      setCatalogError(null);
       return;
     }
-    setMySurveysLoading(true);
-    setMySurveysError(null);
+    setCatalogLoading(true);
+    setCatalogError(null);
     try {
-      const list = await fetchMySurveys();
-      if (seq !== mySurveysReqSeqRef.current) return;
-      setMySurveys(list);
+      const result = await fetchSurveyCatalog({
+        page: catalogPage,
+        size: CATALOG_PAGE_SIZE,
+        search: appliedCatalogFilters.search,
+        faculty: appliedCatalogFilters.faculty,
+        major: appliedCatalogFilters.major,
+        academicYear: catalogAcademicYear ? Number(catalogAcademicYear) : null,
+        pricingTier: catalogPricingTier,
+        eligibleOnly: catalogEligibleOnly,
+        sort: catalogSort,
+      });
+      if (seq !== catalogReqSeqRef.current) return;
+      if (result.totalPages > 0 && catalogPage >= result.totalPages) {
+        setCatalogPage(result.totalPages - 1);
+        return;
+      }
+      if (result.totalPages === 0 && catalogPage > 0) {
+        setCatalogPage(0);
+        return;
+      }
+      setCatalogData(result);
     } catch (err) {
-      if (seq !== mySurveysReqSeqRef.current) return;
+      if (seq !== catalogReqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         handleSessionExpired();
         return;
       }
-      setMySurveysError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát của bạn.');
+      setCatalogData(null);
+      setCatalogError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát đang mở.');
     } finally {
-      if (seq === mySurveysReqSeqRef.current) {
-        setMySurveysLoading(false);
+      if (seq === catalogReqSeqRef.current) {
+        setCatalogLoading(false);
       }
     }
-  }, [isAuthenticated, handleSessionExpired]);
+  }, [
+    isAuthenticated,
+    sessionUserId,
+    catalogPage,
+    appliedCatalogFilters,
+    catalogAcademicYear,
+    catalogPricingTier,
+    catalogEligibleOnly,
+    catalogSort,
+    handleSessionExpired,
+  ]);
 
   useEffect(() => {
-    void loadMySurveys();
-  }, [loadMySurveys]);
+    if (isAuthenticated && workspaceTab === 'catalog') {
+      void loadCatalog();
+    }
+    return () => {
+      catalogReqSeqRef.current += 1;
+    };
+  }, [isAuthenticated, workspaceTab, loadCatalog]);
 
-  // Close survey modals immediately if user loses session / logs out
+  // Reset session-scoped view, filters, and modals only on logout or switching to a different account
   useEffect(() => {
+    const currentAuthUserId = isAuthenticated ? sessionUserId : null;
+    const prevAuthUserId = prevAuthUserIdRef.current;
+    prevAuthUserIdRef.current = currentAuthUserId;
+
+    if (prevAuthUserId !== null && prevAuthUserId !== currentAuthUserId) {
+      catalogReqSeqRef.current += 1;
+      setWorkspaceTab('catalog');
+      setCatalogSearchInput('');
+      setCatalogFacultyInput('');
+      setCatalogMajorInput('');
+      setCatalogAcademicYear('');
+      setCatalogPricingTier('');
+      setCatalogSort('newest');
+      setCatalogEligibleOnly(false);
+      setCatalogPage(0);
+      setAppliedCatalogFilters({ search: '', faculty: '', major: '' });
+      setCatalogData(null);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      setDashboardNotice(null);
+      setDetailModalSurveyId(null);
+      setDraftModalSurvey(null);
+    }
+
     if (!isAuthenticated) {
       setActiveSurveyToFill(null);
-      setMySurveys([]);
-      setMySurveysNotice(null);
-      setMySurveysError(null);
-      setDraftModalSurvey(null);
       if (showCreateModal) {
         setShowCreateModal(false);
       }
     }
-  }, [isAuthenticated, showCreateModal, setShowCreateModal]);
+  }, [isAuthenticated, sessionUserId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync native <dialog> for filling surveys
   useEffect(() => {
@@ -199,48 +304,52 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
       requestSurveyAuth();
       return;
     }
-    setMySurveysNotice(null);
+    setDashboardNotice(null);
     setDraftModalMode('create');
     setDraftModalSurvey(null);
     setShowCreateModal(true);
   };
 
   const handleEditDraft = (survey: BackendSurvey) => {
-    setMySurveysNotice(null);
+    setDashboardNotice(null);
     setDraftModalMode('edit');
     setDraftModalSurvey(survey);
     setShowCreateModal(true);
   };
 
   const handleSubmitDraft = (survey: BackendSurvey) => {
-    setMySurveysNotice(null);
+    setDashboardNotice(null);
     setDraftModalMode('submit');
     setDraftModalSurvey(survey);
     setShowCreateModal(true);
   };
 
-  const handleCancelSurvey = async (survey: BackendSurvey) => {
-    setMySurveysError(null);
-    setMySurveysNotice(null);
-    setCancellingSurveyId(survey.id);
-    try {
-      const result = await cancelSurvey(survey.id);
-      setMySurveysNotice(result.message);
-      await loadMySurveys();
-    } catch (err) {
-      if (err instanceof AuthApiError && err.status === 401) {
-        handleSessionExpired();
-        return;
-      }
-      setMySurveysError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
-    } finally {
-      setCancellingSurveyId(null);
-    }
+  const handleDraftSaved = (_survey: BackendSurvey, message: string) => {
+    setDashboardNotice(message);
+    setWorkspaceTab('creator');
+    setDashboardRefreshKey((k) => k + 1);
   };
 
-  const handleDraftSaved = (_survey: BackendSurvey, message: string) => {
-    setMySurveysNotice(message);
-    void loadMySurveys();
+  const handleCatalogFilterSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatalogPage(0);
+    setAppliedCatalogFilters({
+      search: catalogSearchInput.trim(),
+      faculty: catalogFacultyInput.trim(),
+      major: catalogMajorInput.trim(),
+    });
+  };
+
+  const handleResetCatalogFilters = () => {
+    setCatalogSearchInput('');
+    setCatalogFacultyInput('');
+    setCatalogMajorInput('');
+    setCatalogAcademicYear('');
+    setCatalogPricingTier('');
+    setCatalogSort('newest');
+    setCatalogEligibleOnly(false);
+    setCatalogPage(0);
+    setAppliedCatalogFilters({ search: '', faculty: '', major: '' });
   };
 
   const handleStartSurvey = (survey: ResearchSurvey) => {
@@ -319,13 +428,13 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         </button>
       </div>
 
-      {/* Authentication Status Banner */}
+      {/* Authenticated Status Banner */}
       {isAuthenticated ? (
         <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-start gap-2">
             <UserCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Đang đăng nhập bằng <strong>{sessionUser?.email}</strong>. Bạn có thể tạo/sửa bản nháp, xem báo giá và gửi duyệt thật ở mục <strong>Khảo sát của tôi</strong> bên dưới (chế độ <code>SIMULATED</code>; danh sách khảo sát công khai mẫu vẫn dùng dữ liệu demo cho tới Sprint 3–4).
+              Đang đăng nhập bằng <strong>{sessionUser?.email}</strong>. Dữ liệu danh mục khảo sát đang mở và Dashboard người đăng đều lấy trực tiếp từ backend (chế độ <code>SIMULATED</code>; điều kiện đối tượng đối chiếu theo hồ sơ tự khai).
             </span>
           </div>
         </div>
@@ -365,180 +474,421 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         </div>
       )}
 
-      {/* Authenticated Creator Surveys Section (S3-03 Backend Draft/Quote/Submit) */}
-      {isAuthenticated && (
-        <section
-          aria-label="Khảo sát của tôi"
-          className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Khảo sát của tôi
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Chỉ chủ sở hữu được chỉnh sửa bản nháp. Khảo sát mới không tự công khai và chưa tạm giữ tiền cho tới khi quản trị viên duyệt (S3-04).
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void loadMySurveys()}
-                disabled={mySurveysLoading}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${mySurveysLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Làm mới</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenCreateModal}
-                className="px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Tạo bản nháp</span>
-              </button>
-            </div>
-          </div>
-
-          {mySurveysNotice && (
-            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950">
-              {mySurveysNotice}
-            </div>
-          )}
-
-          {mySurveysError && (
-            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
-              {mySurveysError}
-            </div>
-          )}
-
-          {mySurveys.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-xs text-slate-600">
-              {mySurveysLoading
-                ? 'Đang tải danh sách khảo sát của bạn...'
-                : 'Bạn chưa có bản nháp hoặc khảo sát nào trên hệ thống. Nhấn "Tạo bản nháp" để bắt đầu và xem báo giá.'}
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-              {mySurveys.map((item) => {
-                const badge = STATUS_BADGES[item.status] ?? {
-                  label: item.status,
-                  className: 'bg-slate-100 text-slate-800 border-slate-300',
-                };
-                return (
-                  <div
-                    key={item.id}
-                    className="p-4 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
-                  >
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full border font-semibold text-[11px] ${badge.className}`}>
-                          {badge.label}
-                        </span>
-                        {item.pricingTier && (
-                          <span className="font-mono text-[11px] bg-indigo-50 text-indigo-900 border border-indigo-200 px-2 py-0.5 rounded">
-                            Bậc {item.pricingTier} • v{item.pricingConfigVersion ?? '?'}
-                          </span>
-                        )}
-                        <span className="font-mono text-[11px] text-slate-500">#{item.id}</span>
-                      </div>
-                      <h3 className="text-sm font-bold text-slate-900 break-words">
-                        {item.title}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 tabular-nums">
-                        <span>{item.durationMinutes} phút × {item.targetResponses} mẫu</span>
-                        <span>
-                          Số tiền cần giữ:{' '}
-                          <strong className="font-mono text-slate-900">{formatVnd(item.totalBudget)}</strong>
-                        </span>
-                        <a
-                          href={item.externalFormUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-indigo-700 hover:underline"
-                        >
-                          <span>Mở form ngoài</span>
-                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                        </a>
-                      </div>
-                      {item.status === 'ACTIVE' && item.approvalHoldId != null && (
-                        <p className="text-[11px] font-medium text-emerald-800">
-                          Đã được duyệt và tạm giữ ngân sách (Hold #{item.approvalHoldId}).
-                        </p>
-                      )}
-                      {item.status === 'REJECTED' && item.rejectionReason && (
-                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-900">
-                          <strong>Lý do từ chối:</strong> {item.rejectionReason}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {item.status === 'DRAFT' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleEditDraft(item)}
-                            className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 font-medium inline-flex items-center gap-1.5"
-                          >
-                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Sửa nháp</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSubmitDraft(item)}
-                            className="px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-semibold inline-flex items-center gap-1.5"
-                          >
-                            <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Báo giá &amp; Gửi duyệt</span>
-                          </button>
-                        </>
-                      )}
-                      {(item.status === 'DRAFT' || item.status === 'PENDING_APPROVAL') && (
-                        <button
-                          type="button"
-                          disabled={cancellingSurveyId === item.id}
-                          onClick={() => void handleCancelSurvey(item)}
-                          className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{cancellingSurveyId === item.id ? 'Đang hủy...' : 'Hủy'}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl max-w-full overflow-x-auto">
-        {categories.map((cat) => {
-          const isActive = selectedCategory === cat.id;
-          return (
+      {/* Authenticated Real Backend Workspace (S3-05) */}
+      {isAuthenticated ? (
+        <div className="space-y-6">
+          <div role="group" aria-label="Chế độ xem khảo sát" className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
             <button
               type="button"
-              key={cat.id}
-              aria-pressed={isActive}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={`px-4 py-2 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+              aria-pressed={workspaceTab === 'catalog'}
+              onClick={() => setWorkspaceTab('catalog')}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
+                workspaceTab === 'catalog'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {cat.label}
+              Khảo sát đang mở
             </button>
-          );
-        })}
-      </div>
+            <button
+              type="button"
+              aria-pressed={workspaceTab === 'creator'}
+              onClick={() => setWorkspaceTab('creator')}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
+                workspaceTab === 'creator'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Dashboard người đăng
+            </button>
+          </div>
 
-      {/* Survey Cards Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {workspaceTab === 'catalog' ? (
+            <section aria-label="Danh mục khảo sát đang mở" className="space-y-6">
+              <form
+                onSubmit={handleCatalogFilterSubmit}
+                className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Lọc khảo sát đang mở (ACTIVE)
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => void loadCatalog()}
+                    disabled={catalogLoading}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>Làm mới</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                  <div className="lg:col-span-2 space-y-1">
+                    <label htmlFor={catalogSearchId} className="block font-medium text-slate-700">
+                      Từ khóa
+                    </label>
+                    <input
+                      id={catalogSearchId}
+                      type="search"
+                      maxLength={200}
+                      value={catalogSearchInput}
+                      onChange={(e) => setCatalogSearchInput(e.target.value)}
+                      placeholder="Tiêu đề, mô tả, nhóm NCKH..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:ring-1 focus:ring-indigo-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={catalogFacultyId} className="block font-medium text-slate-700">
+                      Khoa
+                    </label>
+                    <input
+                      id={catalogFacultyId}
+                      type="text"
+                      maxLength={120}
+                      value={catalogFacultyInput}
+                      onChange={(e) => setCatalogFacultyInput(e.target.value)}
+                      placeholder="Ví dụ: CNTT"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:ring-1 focus:ring-indigo-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={catalogMajorId} className="block font-medium text-slate-700">
+                      Ngành
+                    </label>
+                    <input
+                      id={catalogMajorId}
+                      type="text"
+                      maxLength={120}
+                      value={catalogMajorInput}
+                      onChange={(e) => setCatalogMajorInput(e.target.value)}
+                      placeholder="Ví dụ: Sư phạm Tin"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:ring-1 focus:ring-indigo-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={catalogYearId} className="block font-medium text-slate-700">
+                      Năm học
+                    </label>
+                    <select
+                      id={catalogYearId}
+                      value={catalogAcademicYear}
+                      onChange={(e) => {
+                        setCatalogAcademicYear(e.target.value);
+                        setCatalogPage(0);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:ring-1 focus:ring-indigo-900"
+                    >
+                      <option value="">Tất cả năm</option>
+                      {[1, 2, 3, 4, 5, 6].map((year) => (
+                        <option key={year} value={year}>
+                          Năm {year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={catalogTierId} className="block font-medium text-slate-700">
+                      Bậc thời lượng
+                    </label>
+                    <select
+                      id={catalogTierId}
+                      value={catalogPricingTier}
+                      onChange={(e) => {
+                        setCatalogPricingTier(e.target.value as '' | 'S' | 'M' | 'L');
+                        setCatalogPage(0);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:ring-1 focus:ring-indigo-900"
+                    >
+                      <option value="">Mọi bậc</option>
+                      <option value="S">Bậc S (ngắn)</option>
+                      <option value="M">Bậc M (vừa)</option>
+                      <option value="L">Bậc L (dài)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={catalogEligibleOnly}
+                        onChange={(e) => {
+                          setCatalogEligibleOnly(e.target.checked);
+                          setCatalogPage(0);
+                        }}
+                        className="rounded text-indigo-900 focus:ring-indigo-900"
+                      />
+                      <span>Chỉ hiện khảo sát phù hợp hồ sơ tự khai của tôi</span>
+                    </label>
+
+                    <div className="inline-flex items-center gap-2">
+                      <label htmlFor={catalogSortId} className="text-slate-600 font-medium">
+                        Sắp xếp:
+                      </label>
+                      <select
+                        id={catalogSortId}
+                        value={catalogSort}
+                        onChange={(e) => {
+                          setCatalogSort(e.target.value as SurveyCatalogSort);
+                          setCatalogPage(0);
+                        }}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900"
+                      >
+                        <option value="newest">Mới duyệt nhất</option>
+                        <option value="reward_desc">Thưởng cao nhất</option>
+                        <option value="duration_asc">Thời lượng ngắn nhất</option>
+                        <option value="deadline_asc">Sắp hết hạn</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetCatalogFilters}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium"
+                    >
+                      Đặt lại
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Áp dụng lọc</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {catalogError ? (
+                <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+                  {catalogError}
+                </div>
+              ) : !catalogData || catalogData.items.length === 0 ? (
+                <div className="space-y-3">
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-600">
+                    {catalogLoading
+                      ? 'Đang tải danh sách khảo sát đang mở...'
+                      : 'Hiện chưa có khảo sát ACTIVE nào phù hợp với bộ lọc của bạn.'}
+                  </div>
+                  {catalogPage > 0 && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={catalogLoading}
+                        onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Quay về trang trước</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {catalogData.items.map((item) => {
+                      const progressPercent = item.targetResponses > 0
+                        ? Math.max(0, Math.min(100, Math.round((item.currentResponses / item.targetResponses) * 100)))
+                        : 0;
+                      return (
+                        <article
+                          key={item.id}
+                          className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-5"
+                        >
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-1.5">
+                                {item.pricingTier && (
+                                  <span className="font-mono font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                                    Bậc {item.pricingTier}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
+                                    item.acceptingParticipation
+                                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                      : 'bg-amber-50 text-amber-900 border-amber-200'
+                                  }`}
+                                >
+                                  {item.acceptingParticipation
+                                    ? 'Phù hợp · Đang nhận mẫu'
+                                    : item.ownSurvey
+                                      ? 'Khảo sát của bạn'
+                                      : 'Cần kiểm tra điều kiện'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 text-slate-500">
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{formatCatalogDate(item.deadlineAt)}</span>
+                              </div>
+                            </div>
+
+                            <h3 className="text-base font-bold text-slate-900 leading-snug break-words">
+                              {item.title}
+                            </h3>
+
+                            {item.description && (
+                              <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                                {item.description}
+                              </p>
+                            )}
+
+                            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+                              <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                                <div className="text-[10px] text-emerald-800">Thưởng (SIM)</div>
+                                <div className="font-mono font-bold text-emerald-950">
+                                  {formatVnd(item.rewardPerResponse)}
+                                </div>
+                              </div>
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                                <div className="text-[10px] text-slate-600">Thời lượng</div>
+                                <div className="font-bold text-slate-900">{item.durationMinutes} phút</div>
+                              </div>
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                                <div className="text-[10px] text-slate-600">Suất còn lại</div>
+                                <div className="font-mono font-bold text-slate-900">
+                                  {item.remainingSlots} / {item.targetResponses}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-1">
+                              {item.researchGroupName && (
+                                <div>
+                                  <span className="font-semibold text-slate-800">Nhóm NCKH:</span>{' '}
+                                  {item.researchGroupName}
+                                </div>
+                              )}
+                              <div>
+                                <span className="font-semibold text-slate-800">Điều kiện:</span>{' '}
+                                {item.targetFaculty || 'Mọi khoa'} · {item.targetMajor || 'Mọi ngành'} ·{' '}
+                                {item.targetAcademicYear ? `Năm ${item.targetAcademicYear}` : 'Mọi năm'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
+                                <span>Tiến độ thu thập mẫu</span>
+                                <span className="font-mono font-semibold text-slate-900">
+                                  {item.currentResponses} / {item.targetResponses} ({progressPercent}%)
+                                </span>
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-label={`Tiến độ khảo sát ${item.title}`}
+                                aria-valuenow={progressPercent}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                className="w-full h-2 bg-slate-100 rounded-full overflow-hidden"
+                              >
+                                <div
+                                  className={`h-full rounded-full ${progressPercent >= 100 ? 'bg-emerald-600' : 'bg-indigo-600'}`}
+                                  style={{ width: `${progressPercent}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
+                            <span className="text-[11px] text-slate-500">
+                              Chế độ {item.releaseMode}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailModalMode('catalog');
+                                setDetailModalSurveyId(item.id);
+                              }}
+                              className="px-4 py-2 bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold rounded-lg shadow-xs inline-flex items-center gap-1.5"
+                            >
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                              <span>Xem chi tiết</span>
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {catalogData.totalPages > 0 && (
+                    <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                      <span className="tabular-nums">
+                        Trang <strong>{catalogData.page + 1}</strong> / {catalogData.totalPages} ({catalogData.totalElements} khảo sát ACTIVE)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={catalogData.page <= 0 || catalogLoading}
+                          onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Trước</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catalogData.page + 1 >= catalogData.totalPages || catalogLoading}
+                          onClick={() => setCatalogPage((p) => p + 1)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <span>Sau</span>
+                          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          ) : (
+            <CreatorDashboardSection
+              refreshKey={dashboardRefreshKey}
+              notice={dashboardNotice}
+              onNotice={setDashboardNotice}
+              onCreateNew={handleOpenCreateModal}
+              onEditDraft={handleEditDraft}
+              onSubmitDraft={handleSubmitDraft}
+              onViewDetail={(id) => {
+                setDetailModalMode('creator');
+                setDetailModalSurveyId(id);
+              }}
+              onSessionExpired={handleSessionExpired}
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Guest Filter Tabs (Demo Preview preserved for S2-05) */}
+          <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl max-w-full overflow-x-auto">
+            {categories.map((cat) => {
+              const isActive = selectedCategory === cat.id;
+              return (
+                <button
+                  type="button"
+                  key={cat.id}
+                  aria-pressed={isActive}
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`px-4 py-2 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Guest Demo Survey Cards Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {filteredSurveys.map((survey) => {
           const progressPercent = Math.min(
             100,
@@ -644,6 +994,8 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           );
         })}
       </div>
+        </>
+      )}
 
       {/* Native <dialog>: Direct Interactive Survey Filling Modal */}
       <dialog
@@ -826,6 +1178,14 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           setDraftModalSurvey(null);
         }}
         onSaved={handleDraftSaved}
+        onSessionExpired={handleSessionExpired}
+      />
+
+      {/* Survey Detail Modal (catalog & creator modes, S3-05) */}
+      <SurveyDetailModal
+        surveyId={isAuthenticated ? detailModalSurveyId : null}
+        mode={detailModalMode}
+        onClose={() => setDetailModalSurveyId(null)}
         onSessionExpired={handleSessionExpired}
       />
     </div>

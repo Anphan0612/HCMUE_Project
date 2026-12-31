@@ -1,0 +1,55 @@
+package vn.edu.hcmue.nckh.survey.dto;
+
+import java.time.Instant;
+
+/**
+ * Owner-only operational view of a creator's survey including pricing snapshot,
+ * active wallet hold state, moderation feedback, and completion code.
+ */
+public record CreatorSurveyDashboardItemResponse(
+        Long id,
+        Long creatorId,
+        Long researchGroupId,
+        String researchGroupName,
+        String researchGroupAdvisor,
+        String title,
+        String description,
+        String researchPurpose,
+        String consentText,
+        String externalFormUrl,
+        Integer durationMinutes,
+        Integer targetResponses,
+        Integer currentResponses,
+        Integer remainingSlots,
+        Long pricePerResponse,
+        Long rewardPerResponse,
+        Long platformFeePerResponse,
+        Long totalBudget,
+        String pricingTier,
+        Integer pricingConfigVersion,
+        Integer rewardRateBpsSnapshot,
+        Instant pricingSnapshotAt,
+        String status,
+        String targetFaculty,
+        String targetMajor,
+        Integer targetAcademicYear,
+        Integer targetBatch,
+        Instant deadlineAt,
+        Boolean deadlinePassed,
+        Instant submittedAt,
+        Instant quoteConfirmedAt,
+        Long quoteConfirmedBudgetVnd,
+        Instant approvedAt,
+        String approvalNote,
+        Long approvalHoldId,
+        String holdStatus,
+        Long holdAmountVnd,
+        Long holdRemainingVnd,
+        Instant rejectedAt,
+        String rejectionReason,
+        Instant cancelledAt,
+        String secretCompletionCode,
+        String releaseMode,
+        Instant createdAt,
+        Instant updatedAt
+) {}

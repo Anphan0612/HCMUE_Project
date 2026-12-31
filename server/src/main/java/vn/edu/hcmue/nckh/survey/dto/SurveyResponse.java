@@ -3,7 +3,9 @@ package vn.edu.hcmue.nckh.survey.dto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import vn.edu.hcmue.nckh.pricing.PricingEngine;
 import vn.edu.hcmue.nckh.survey.Survey;
+import vn.edu.hcmue.nckh.survey.SurveyEligibilityResult;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * Explicit Survey response DTO preventing accidental exposure of secretCompletionCode
@@ -47,9 +49,40 @@ public record SurveyResponse(
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String secretCompletionCode,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Integer remainingSlots,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean deadlinePassed,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean ownSurvey,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean eligibleByProfile,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        List<String> eligibilityReasons,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean acceptingParticipation,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String participationBlockReason,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String creatorDisplayName,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String researchGroupName,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String researchGroupAdvisor
 ) {
     public static SurveyResponse from(Survey survey, boolean includeSecretCode) {
+        return from(survey, includeSecretCode, null, null, null, null);
+    }
+
+    public static SurveyResponse from(
+            Survey survey,
+            boolean includeSecretCode,
+            SurveyEligibilityResult eligibility,
+            String creatorDisplayName,
+            String researchGroupName,
+            String researchGroupAdvisor
+    ) {
         Long platformFee = survey.getPlatformFeePerResponse() != null
                 ? survey.getPlatformFeePerResponse()
                 : Math.subtractExact(survey.getPricePerResponse(), survey.getRewardPerResponse());
@@ -90,7 +123,17 @@ public record SurveyResponse(
                 PricingEngine.RELEASE_MODE_SIMULATED,
                 includeSecretCode ? survey.getSecretCompletionCode() : null,
                 survey.getCreatedAt(),
-                survey.getUpdatedAt()
+                survey.getUpdatedAt(),
+                eligibility == null ? null : eligibility.remainingSlots(),
+                eligibility == null ? null : eligibility.deadlinePassed(),
+                eligibility == null ? null : eligibility.ownSurvey(),
+                eligibility == null ? null : eligibility.eligibleByProfile(),
+                eligibility == null ? null : eligibility.eligibilityReasons(),
+                eligibility == null ? null : eligibility.acceptingParticipation(),
+                eligibility == null ? null : eligibility.participationBlockReason(),
+                creatorDisplayName,
+                researchGroupName,
+                researchGroupAdvisor
         );
     }
 }
