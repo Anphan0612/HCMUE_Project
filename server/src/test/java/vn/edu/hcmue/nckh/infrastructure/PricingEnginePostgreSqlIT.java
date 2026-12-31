@@ -358,7 +358,7 @@ class PricingEnginePostgreSqlIT {
         );
         Cookie xsrf = fetchCsrfCookie();
 
-        // 1. Create Survey #1 under pricing v1 (10 min -> M, 20 samples)
+        // 1. Create Survey #1 as DRAFT under pricing v1 (10 min -> M, 20 samples) and submit to lock snapshot
         MvcResult survey1Res = mvc.perform(post("/api/surveys?creatorId=" + student.getId())
                         .cookie(xsrf, studentSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -367,6 +367,8 @@ class PricingEnginePostgreSqlIT {
                                 {
                                   "title": "Survey Under V1",
                                   "description": "Snapshot check v1",
+                                  "researchPurpose": "Kiem tra snapshot gia bat bien cho phien ban bang gia v1.",
+                                  "consentText": "Nguoi tham gia tu nguyen va du lieu chi dung cho muc dich kiem thu NCKH.",
                                   "externalFormUrl": "https://forms.example.invalid/v1",
                                   "durationMinutes": 10,
                                   "targetResponses": 20,
@@ -374,6 +376,7 @@ class PricingEnginePostgreSqlIT {
                                 }
                                 """))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
                 .andExpect(jsonPath("$.data.pricingConfigVersion").value(1))
                 .andExpect(jsonPath("$.data.pricingTier").value("M"))
                 .andExpect(jsonPath("$.data.pricePerResponse").value(10000))
@@ -383,6 +386,14 @@ class PricingEnginePostgreSqlIT {
                 .andExpect(jsonPath("$.data.totalBudget").value(200000))
                 .andReturn();
         long survey1Id = objectMapper.readTree(survey1Res.getResponse().getContentAsString()).at("/data/id").asLong();
+
+        mvc.perform(post("/api/surveys/" + survey1Id + "/submit-for-approval")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmedPricingConfigVersion\":1,\"confirmedTotalBudgetVnd\":200000,\"consentDisclaimerConfirmed\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PENDING_APPROVAL"));
 
         // 2. Verified admin updates pricing to v2 with non-round M price (12001 VND, 6500 bps)
         User admin = provisionAdmin();
@@ -451,7 +462,8 @@ class PricingEnginePostgreSqlIT {
         );
         assertThat(rawV1Version).isEqualTo(1);
 
-        // 4b. Submitting to Survey #1 (created under v1) after v2 activates pays v1 reward (6000 VND, not 7801)
+        // 4b. Activate Survey #1 (simulating S3-04 approval) and verify payout uses v1 reward (6000 VND, not 7801)
+        jdbc.update("UPDATE surveys SET status = 'ACTIVE' WHERE id = ?", survey1Id);
         Cookie respondentSession = loginStudent("payout-student@example.invalid", "Payout Student");
         User respondent = userRepository.findByEmail("payout-student@example.invalid").orElseThrow();
         mvc.perform(post("/api/surveys/" + survey1Id + "/submit")
@@ -484,6 +496,7 @@ class PricingEnginePostgreSqlIT {
                                 }
                                 """))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
                 .andExpect(jsonPath("$.data.pricingConfigVersion").value(2))
                 .andExpect(jsonPath("$.data.pricingTier").value("M"))
                 .andExpect(jsonPath("$.data.pricePerResponse").value(12001))

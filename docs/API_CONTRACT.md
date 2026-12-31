@@ -33,7 +33,7 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 | `DELETE /api/groups/{id}` | Path `id` + Cookie `HCMUE_SESSION` + `X-XSRF-TOKEN` | *(S2-03)* Xóa nhóm nghiên cứu; chỉ chủ sở hữu mới được phép (`403 ACCESS_DENIED`), trả `{ deleted: true, id }`. | `user/ResearchGroupController.java`, `user/ResearchGroupService.java` |
 | `GET /api/surveys` | Cookie `HCMUE_SESSION` | *(S2-02 + S2-04)* Yêu cầu phiên đã xác thực đầy đủ (`STUDENT`/`LECTURER`/`ADMIN`, loại trừ `ROLE_ADMIN_MFA_PENDING`). Trả `List<SurveyResponse>` các khảo sát `ACTIVE`, **ẩn `secretCompletionCode`** với người không phải tác giả hoặc `ADMIN` đã qua MFA. | `survey/SurveyController.java`, `survey/dto/SurveyResponse.java` |
 | `GET /api/surveys/{id}` | Path `id` + Cookie `HCMUE_SESSION` | *(S2-02 + S2-04)* Yêu cầu phiên đã xác thực đầy đủ. Trả `SurveyResponse` (ẩn `secretCompletionCode` với người không phải tác giả/`ADMIN` đã qua MFA); khảo sát không `ACTIVE` chỉ hiển thị cho tác giả hoặc `ADMIN` đã qua MFA (`403 ACCESS_DENIED`). | `survey/SurveyController.java`, `survey/dto/SurveyResponse.java` |
-| `POST /api/surveys` | Query `creatorId`, JSON `CreateSurveyRequest` + `X-XSRF-TOKEN` | *(S2-02 + S2-04 + S3-01)* Yêu cầu đăng nhập và `creatorId` khớp principal (`403 ACCESS_DENIED` nếu giả mạo). Tính giá bằng `PricingEngine` (số nguyên VND, chặn `>20` phút), tạm giữ ngân sách và lưu **snapshot giá bất biến** vào `surveys`. Trả `SurveyResponse` DTO của tác giả. Luồng bản nháp/kiểm duyệt chờ S3-03/04. | `survey/SurveyController.java`, `survey/SurveyService.java`, `pricing/PricingConfigService.java` |
+| `POST /api/surveys` | JSON `CreateSurveyRequest` (query `creatorId` tùy chọn) + `X-XSRF-TOKEN` | *(S2-02 + S2-04 + S3-01 + S3-03)* Yêu cầu đăng nhập; nếu truyền `creatorId` phải khớp principal (`403 ACCESS_DENIED`). Luôn tạo bản nháp **`DRAFT`** (**`J0`: không tự công khai, chưa tạm giữ tiền ví**), kiểm tra quyền sở hữu `researchGroupId`, validate URL `https://`, tính báo giá hiện hành và tự sinh mã hoàn thành 12 ký tự Base32 CSPRNG nếu để trống. Chi tiết luồng nháp/gửi duyệt ở §8. | `survey/SurveyController.java`, `survey/SurveyService.java`, `pricing/PricingConfigService.java` |
 | `POST /api/surveys/{id}/submit` | Query `studentId`, `completionCode`, `durationSeconds` + `X-XSRF-TOKEN` | *(S2-02)* Yêu cầu đăng nhập và `studentId` khớp principal (`403 ACCESS_DENIED` nếu giả mạo). Nghiệm thu nộp mã đầy đủ chờ S4-02. | `survey/SurveyController.java`, `survey/SurveyService.java` |
 | `GET /api/wallet/me` | Cookie `HCMUE_SESSION` | *(S3-02)* Trả `WalletSummaryResponse` DTO (`bookCode`, `releaseMode: SIMULATED`, số dư, `activeHolds`, `recentTransactions`); không trả raw entity hoặc thông tin admin. | `wallet/WalletController.java`, `wallet/LedgerService.java` |
 | `GET /api/wallet/{userId}` | Path `userId` + Cookie `HCMUE_SESSION` | *(S2-02 + S3-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED` nếu truy cập ví người khác). Trả `WalletSummaryResponse` DTO (thay thế entity cũ). | `wallet/WalletController.java`, `wallet/LedgerService.java` |
@@ -44,7 +44,7 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 
 ### Request tạo khảo sát
 
-`survey/dto/CreateSurveyRequest.java` nhận: `title`, `description`, `externalFormUrl`, `durationMinutes`, `targetResponses`, `targetFaculty`, `targetBatch`, `secretCompletionCode`. Validation hiện có yêu cầu title/form URL không rỗng, thời lượng >= 1, số mẫu >= 10; không coi đây là kiểm tra URL/eligibility đầy đủ. Không suy ra targetFaculty/targetBatch là dữ liệu SV đã xác minh.
+`survey/dto/CreateSurveyRequest.java` nhận: `title`, `description`, `researchPurpose`, `consentText`, `externalFormUrl`, `durationMinutes`, `targetResponses`, `researchGroupId`, `targetFaculty`, `targetMajor`, `targetAcademicYear`, `targetBatch`, `deadlineAt`, `secretCompletionCode`. Validation đầy đủ chạy ở `SurveyService` sau kiểm tra quyền sở hữu (khớp 1:1 với `src/services/survey/surveyValidation.ts` — chi tiết ở §8). Không suy ra `targetFaculty`/`targetMajor`/`targetAcademicYear`/`targetBatch` là dữ liệu SV đã xác minh.
 
 ### Envelope và lỗi đảo `data` / `message`
 
@@ -81,7 +81,7 @@ Handler `submit` vẫn còn đảo thứ tự `(data, message)` và sẽ đượ
 |---|---|
 | Email / OTP | Chỉ chứng minh hộp thư đúng miền; không suy MSSV/khoa/năm, không whitelist trust chính thức. HMAC secret server, ràng buộc email/mục đích/challenge, mã mới vô hiệu mã cũ, một lần nguyên tử; rate limit và không log OTP. Lỗi gửi fail closed. Chờ S1-05/S2-01; code hiện SHA-256, log mã/nuốt lỗi gửi. |
 | Phiên / quyền | Buộc tài nguyên vào principal và quyền/trạng thái tài khoản, thu hồi phiên; browser storage/CSRF chờ S2-02. Không tự chuyển bearer sang cookie trong tài liệu này. |
-| Kiểm duyệt | Khảo sát mới chờ duyệt, không tự ACTIVE; tên trạng thái, thứ tự giữ ngân sách và endpoint duyệt chờ thiết kế. Hành vi code hiện giữ tiền/ACTIVE không thay đổi. |
+| Kiểm duyệt | *(Đã cập nhật ở S3-03)* Khảo sát mới luôn bắt đầu ở `DRAFT`, gửi duyệt sang `PENDING_APPROVAL` (`J0`, chưa giữ tiền ví). Admin duyệt nguyên tử + giữ ngân sách sang `ACTIVE` chờ `S3-04`. |
 | Tham gia / review | Chưa có handler start, review, tự duyệt 72 giờ, khiếu nại hoặc đóng/hoàn dư đầy đủ. Không coi các endpoint ví dụ trong PRD là đã triển khai. Giữ suất/TTL, cạnh tranh, mốc 72 giờ, close và dispute/settlement phải chốt ở S1-03. |
 | Tiền | Chỉ số dư/nạp/rút mô phỏng, tiền thật bị chặn theo baseline. Cần ledger/settlement, chống ghi đôi, idempotency và kiểm thử PostgreSQL; chưa có chứng cứ hoàn chỉnh. |
 
@@ -132,3 +132,22 @@ Sổ cái sử dụng bút toán kép bằng **số nguyên VND (`BIGINT`/`long`
 | `POST /api/admin/ledger/journals/{journalId}/reverse` | `ROLE_ADMIN` (đã qua MFA, CSRF bắt buộc) | Sửa sai bằng bút toán bù đảo chiều `DEBIT`↔`CREDIT` (`{ reason, idempotencyKey }`), ghi `LEDGER_JOURNAL_REVERSED` vào `audit_logs`. Chặn đảo 2 lần (`409 JOURNAL_ALREADY_REVERSED`), đảo bút toán bù (`409 CANNOT_REVERSE_REVERSAL`), và đảo làm âm ví (`409 INSUFFICIENT_FUNDS_FOR_REVERSAL`). |
 
 - **Mã lỗi chính:** `SIMULATED_MODE_REQUIRED` (`403`), `TEST_CREDIT_DISABLED` (`403`), `SELF_TOPUP_DISABLED` (`403`), `IDEMPOTENCY_CONFLICT` (`409`), `JOURNAL_NOT_FOUND` (`404`), `JOURNAL_ALREADY_REVERSED` (`409`), `CANNOT_REVERSE_REVERSAL` (`409`), `HOLD_NOT_REVERSIBLE` (`409`), `INSUFFICIENT_FUNDS_FOR_REVERSAL` (`409`), `INVALID_AMOUNT` (`400`), `AMOUNT_OVERFLOW` (`400`).
+
+## 8. Hợp đồng Bản nháp, Báo giá & Gửi duyệt khảo sát (S3-03)
+
+Khảo sát mới **luôn bắt đầu ở `DRAFT`** (`J0`: chưa công khai và **chưa tạm giữ tiền ví**). Việc tạm giữ ngân sách nguyên tử + chuyển `ACTIVE` thuộc quyền duyệt độc lập của Admin ở `S3-04`. Trigger PostgreSQL `trg_surveys_immutable_pricing_after_draft` khóa bất biến toàn bộ 9 cột snapshot giá + `duration_minutes`/`target_responses` ngay khi khảo sát rời `DRAFT` (`SURVEY_PRICING_IMMUTABLE`).
+
+| Method & Path | Quyền yêu cầu | Mô tả |
+|---|---|---|
+| `GET /api/surveys` | `STUDENT` / `LECTURER` / `ADMIN` (đã qua MFA) | Chỉ trả khảo sát `ACTIVE`; khảo sát `DRAFT`/`PENDING_APPROVAL` không bao giờ tự công khai. |
+| `GET /api/surveys/mine` | `STUDENT` / `LECTURER` / `ADMIN` (đã qua MFA) | Trả toàn bộ khảo sát của chính người đăng (đủ trạng thái, kèm `secretCompletionCode`). |
+| `POST /api/surveys` | Đã xác thực (CSRF bắt buộc) | Tạo bản nháp **`DRAFT`** (`J0`). Tham số query `creatorId` tùy chọn (nếu truyền phải khớp principal). Kiểm tra quyền sở hữu `researchGroupId` nếu chọn; tự sinh mã hoàn thành **12 ký tự Base32 CSPRNG** nếu để trống (không ghi mã vào `audit_logs`). Ghi `SURVEY_DRAFT_CREATED`. |
+| `PUT /api/surveys/{id}` | Chỉ chủ sở hữu (CSRF bắt buộc) | Chỉ sửa được khi đang `DRAFT` (`409 SURVEY_NOT_EDITABLE`; người khác kể cả `ADMIN` nhận `403 ACCESS_DENIED`). Tự tính lại báo giá theo bảng giá hiện hành và ghi `SURVEY_DRAFT_UPDATED`. |
+| `POST /api/surveys/{id}/submit-for-approval` | Chỉ chủ sở hữu (CSRF bắt buộc) | Xác nhận `{ confirmedPricingConfigVersion, confirmedTotalBudgetVnd, consentDisclaimerConfirmed: true }`. Bắt buộc đủ `researchPurpose` (`20..2000`), `consentText` (`20..2000`), URL `https://` hợp lệ, và hạn chót tương lai (nếu đặt). Nếu bảng giá đã thay đổi so với xác nhận, trả **`409 QUOTE_CHANGED`**. Thành công chuyển `DRAFT -> PENDING_APPROVAL` (`J0`) và ghi `SURVEY_SUBMITTED_FOR_APPROVAL`. |
+| `POST /api/surveys/{id}/cancel` | Chỉ chủ sở hữu (CSRF bắt buộc) | Chỉ hủy khi đang `DRAFT` hoặc `PENDING_APPROVAL` (`409 SURVEY_CANNOT_BE_CANCELLED`). Chuyển sang `CANCELLED` và ghi `SURVEY_CANCELLED`. |
+
+- **Validation thống nhất FE (`src/services/survey/surveyValidation.ts`) ↔ BE (`SurveyValidationRules` + `ExternalFormUrlValidator`):**
+  - `title`: `5..250` ký tự; `description`/`researchPurpose`/`consentText`: tối đa `2000` ký tự (`researchPurpose` & `consentText` bắt buộc tối thiểu `20` ký tự khi gửi duyệt).
+  - `externalFormUrl`: bắt buộc `https://`, độ dài `<= 1000`, cấm khoảng trắng/ký tự điều khiển, cấm `user:pass@`, chỉ cho phép cổng mặc định `443`, cấm `localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`, cấm địa chỉ IPv4/IPv6/số nguyên, yêu cầu nhãn DNS hợp lệ và TLD chữ cái.
+  - `durationMinutes`: `1..20`; `targetResponses`: `10..100000`; `targetAcademicYear`: `1..6`; `deadlineAt`: sau hiện tại tối thiểu `1 giờ` và tối đa `180 ngày`.
+- **Mã lỗi chính:** `INVALID_EXTERNAL_FORM_URL` (`400`), `INVALID_SURVEY_TITLE` (`400`), `INVALID_SURVEY_DESCRIPTION` (`400`), `MISSING_RESEARCH_PURPOSE` (`400`), `MISSING_CONSENT_TEXT` (`400`), `CONSENT_CONFIRMATION_REQUIRED` (`400`), `INVALID_TARGET_FIELD` (`400`), `INVALID_TARGET_ACADEMIC_YEAR` (`400`), `INVALID_TARGET_BATCH` (`400`), `INVALID_COMPLETION_CODE_FORMAT` (`400`), `INVALID_DEADLINE` (`400`), `DURATION_NOT_SUPPORTED` (`400`), `INVALID_TARGET_RESPONSES` (`400`), `TARGET_RESPONSES_EXCEEDS_LIMIT` (`400`), `QUOTE_CHANGED` (`409`), `SURVEY_NOT_EDITABLE` (`409`), `SURVEY_NOT_DRAFT` (`409`), `SURVEY_CANNOT_BE_CANCELLED` (`409`), `GROUP_NOT_FOUND` (`404`).

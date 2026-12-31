@@ -8,11 +8,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.hcmue.nckh.auth.ClientIpResolver;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
+import vn.edu.hcmue.nckh.survey.dto.SubmitSurveyForApprovalRequest;
 import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
 import vn.edu.hcmue.nckh.user.User;
 
@@ -24,9 +26,11 @@ import java.util.List;
 public class SurveyController {
 
     private final SurveyService surveyService;
+    private final ClientIpResolver clientIpResolver;
 
-    public SurveyController(SurveyService surveyService) {
+    public SurveyController(SurveyService surveyService, ClientIpResolver clientIpResolver) {
         this.surveyService = surveyService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @GetMapping
@@ -42,6 +46,18 @@ public class SurveyController {
                         s,
                         verifiedAdmin || (s.getCreatorId() != null && s.getCreatorId().equals(principal.getId()))
                 ))
+                .toList();
+        return ResponseEntity.ok(ApiResponse.ok(responses));
+    }
+
+    @GetMapping("/mine")
+    @Operation(summary = "Lấy danh sách toàn bộ khảo sát của chính người đăng (nháp, chờ duyệt, đang mở, đã hủy)")
+    public ResponseEntity<ApiResponse<List<SurveyResponse>>> getMySurveys(
+            @AuthenticationPrincipal User currentUser
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        List<SurveyResponse> responses = surveyService.getSurveysByCreator(principal.getId()).stream()
+                .map(s -> SurveyResponse.from(s, true))
                 .toList();
         return ResponseEntity.ok(ApiResponse.ok(responses));
     }
@@ -68,17 +84,86 @@ public class SurveyController {
     }
 
     @PostMapping
-    @Operation(summary = "Nhóm NCKH tạo khảo sát mới (Tự động báo giá và tạm giữ ngân sách ví)")
+    @Operation(summary = "Nhóm NCKH tạo bản nháp khảo sát mới (chưa công khai và chưa tạm giữ ngân sách)")
     public ResponseEntity<ApiResponse<SurveyResponse>> createSurvey(
-            @RequestParam Long creatorId,
+            @RequestParam(required = false) Long creatorId,
             @Valid @RequestBody CreateSurveyRequest request,
-            @AuthenticationPrincipal User currentUser
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
     ) {
-        PrincipalAssertions.requireSameUser(currentUser, creatorId);
-        Survey survey = surveyService.createSurvey(currentUser.getId(), request);
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        if (creatorId != null) {
+            PrincipalAssertions.requireSameUser(principal, creatorId);
+        }
+        Survey survey = surveyService.createSurvey(
+                principal.getId(),
+                request,
+                clientIpResolver.resolve(httpRequest)
+        );
         return ResponseEntity.ok(ApiResponse.ok(
                 SurveyResponse.from(survey, true),
-                "Tạo khảo sát thành công. Ngân sách đã được tạm giữ an toàn."
+                "Đã lưu bản nháp khảo sát (chưa công khai và chưa tạm giữ ngân sách)."
+        ));
+    }
+
+    @PutMapping("/{id}")
+    @Operation(summary = "Chỉnh sửa bản nháp khảo sát (chỉ chủ sở hữu, chỉ khi DRAFT)")
+    public ResponseEntity<ApiResponse<SurveyResponse>> updateDraft(
+            @PathVariable Long id,
+            @Valid @RequestBody CreateSurveyRequest request,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.updateDraft(
+                id,
+                principal.getId(),
+                request,
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã cập nhật bản nháp và báo giá mới nhất."
+        ));
+    }
+
+    @PostMapping("/{id}/submit-for-approval")
+    @Operation(summary = "Xác nhận báo giá cần tạm giữ và gửi khảo sát cho quản trị viên duyệt")
+    public ResponseEntity<ApiResponse<SurveyResponse>> submitForApproval(
+            @PathVariable Long id,
+            @Valid @RequestBody SubmitSurveyForApprovalRequest request,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.submitForApproval(
+                id,
+                principal.getId(),
+                request,
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã gửi khảo sát chờ duyệt. Ngân sách sẽ chỉ được tạm giữ khi quản trị viên phê duyệt."
+        ));
+    }
+
+    @PostMapping("/{id}/cancel")
+    @Operation(summary = "Chủ sở hữu hủy bản nháp hoặc khảo sát đang chờ duyệt")
+    public ResponseEntity<ApiResponse<SurveyResponse>> cancelSurvey(
+            @PathVariable Long id,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.cancelSurvey(
+                id,
+                principal.getId(),
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã hủy khảo sát."
         ));
     }
 
