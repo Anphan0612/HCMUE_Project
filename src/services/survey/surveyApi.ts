@@ -48,6 +48,152 @@ export interface BackendSurvey {
   secretCompletionCode?: string;
   createdAt: string;
   updatedAt: string;
+  remainingSlots?: number;
+  deadlinePassed?: boolean;
+  ownSurvey?: boolean;
+  eligibleByProfile?: boolean;
+  eligibilityReasons?: string[];
+  acceptingParticipation?: boolean;
+  participationBlockReason?: string | null;
+  creatorDisplayName?: string | null;
+  researchGroupName?: string | null;
+  researchGroupAdvisor?: string | null;
+}
+
+export interface PagedResult<T> {
+  items: T[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export type SurveyCatalogSort = 'newest' | 'reward_desc' | 'duration_asc' | 'deadline_asc';
+
+export interface SurveyCatalogItem {
+  id: number;
+  title: string;
+  description: string | null;
+  researchPurpose: string | null;
+  consentText: string | null;
+  externalFormUrl: string;
+  durationMinutes: number;
+  targetResponses: number;
+  currentResponses: number;
+  remainingSlots: number;
+  rewardPerResponse: number;
+  pricingTier: 'S' | 'M' | 'L' | null;
+  status: SurveyStatus;
+  targetFaculty: string | null;
+  targetMajor: string | null;
+  targetAcademicYear: number | null;
+  targetBatch: number | null;
+  deadlineAt: string | null;
+  deadlinePassed: boolean;
+  approvedAt: string | null;
+  createdAt: string;
+  creatorDisplayName: string | null;
+  researchGroupName: string | null;
+  researchGroupAdvisor: string | null;
+  ownSurvey: boolean;
+  eligibleByProfile: boolean;
+  eligibilityReasons: string[];
+  acceptingParticipation: boolean;
+  participationBlockReason: string | null;
+  releaseMode: string;
+}
+
+export interface SurveyCatalogQuery {
+  page?: number;
+  size?: number;
+  search?: string;
+  faculty?: string;
+  major?: string;
+  academicYear?: number | null;
+  pricingTier?: '' | 'S' | 'M' | 'L';
+  maxDurationMinutes?: number | null;
+  minRewardVnd?: number | null;
+  eligibleOnly?: boolean;
+  sort?: SurveyCatalogSort;
+}
+
+export interface CreatorDashboardSummary {
+  totalSurveys: number;
+  draftCount: number;
+  pendingApprovalCount: number;
+  activeCount: number;
+  pausedCount: number;
+  completedCount: number;
+  closedCount: number;
+  rejectedCount: number;
+  cancelledCount: number;
+  publishedTargetResponses: number;
+  publishedCurrentResponses: number;
+  walletAvailableBalanceVnd: number;
+  walletPendingBalanceVnd: number;
+  totalActiveHoldAmountVnd: number;
+  totalActiveHoldRemainingVnd: number;
+  releaseMode: string;
+}
+
+export interface CreatorSurveyDashboardItem {
+  id: number;
+  creatorId: number;
+  researchGroupId: number | null;
+  researchGroupName: string | null;
+  researchGroupAdvisor: string | null;
+  title: string;
+  description: string | null;
+  researchPurpose: string | null;
+  consentText: string | null;
+  externalFormUrl: string;
+  durationMinutes: number;
+  targetResponses: number;
+  currentResponses: number;
+  remainingSlots: number;
+  pricePerResponse: number;
+  rewardPerResponse: number;
+  platformFeePerResponse: number;
+  totalBudget: number;
+  pricingTier: 'S' | 'M' | 'L' | null;
+  pricingConfigVersion: number | null;
+  rewardRateBpsSnapshot: number | null;
+  pricingSnapshotAt: string | null;
+  status: SurveyStatus;
+  targetFaculty: string | null;
+  targetMajor: string | null;
+  targetAcademicYear: number | null;
+  targetBatch: number | null;
+  deadlineAt: string | null;
+  deadlinePassed: boolean;
+  submittedAt: string | null;
+  quoteConfirmedAt: string | null;
+  quoteConfirmedBudgetVnd: number | null;
+  approvedAt: string | null;
+  approvalNote: string | null;
+  approvalHoldId: number | null;
+  holdStatus: string | null;
+  holdAmountVnd: number | null;
+  holdRemainingVnd: number | null;
+  rejectedAt: string | null;
+  rejectionReason: string | null;
+  cancelledAt: string | null;
+  secretCompletionCode?: string | null;
+  releaseMode: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatorDashboardQuery {
+  page?: number;
+  size?: number;
+  status?: 'ALL' | SurveyStatus;
+  search?: string;
+}
+
+export interface CreatorDashboardData {
+  summary: CreatorDashboardSummary;
+  surveys: PagedResult<CreatorSurveyDashboardItem>;
 }
 
 export interface PublicPricingConfig {
@@ -159,6 +305,75 @@ export async function fetchMySurveys(): Promise<BackendSurvey[]> {
   });
   const envelope = await parseJsonEnvelope<BackendSurvey[]>(response);
   return (envelope.data as BackendSurvey[]) || [];
+}
+
+export async function fetchSurveyCatalog(
+  query: SurveyCatalogQuery = {}
+): Promise<PagedResult<SurveyCatalogItem>> {
+  const params = new URLSearchParams();
+  if (query.page !== undefined) params.set('page', String(query.page));
+  if (query.size !== undefined) params.set('size', String(query.size));
+  if (query.search?.trim()) params.set('search', query.search.trim());
+  if (query.faculty?.trim()) params.set('faculty', query.faculty.trim());
+  if (query.major?.trim()) params.set('major', query.major.trim());
+  if (query.academicYear !== undefined && query.academicYear !== null) {
+    params.set('academicYear', String(query.academicYear));
+  }
+  if (query.pricingTier) params.set('pricingTier', query.pricingTier);
+  if (query.maxDurationMinutes !== undefined && query.maxDurationMinutes !== null) {
+    params.set('maxDurationMinutes', String(query.maxDurationMinutes));
+  }
+  if (query.minRewardVnd !== undefined && query.minRewardVnd !== null) {
+    params.set('minRewardVnd', String(query.minRewardVnd));
+  }
+  if (query.eligibleOnly) params.set('eligibleOnly', 'true');
+  if (query.sort) params.set('sort', query.sort);
+
+  const qs = params.toString();
+  const response = await fetch(`/api/surveys/catalog${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<SurveyCatalogItem>>(response);
+  return envelope.data as PagedResult<SurveyCatalogItem>;
+}
+
+export async function fetchSurveyDetail(surveyId: number): Promise<BackendSurvey> {
+  const response = await fetch(`/api/surveys/${surveyId}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<BackendSurvey>(response);
+  return envelope.data as BackendSurvey;
+}
+
+export async function fetchCreatorDashboard(
+  query: CreatorDashboardQuery = {}
+): Promise<CreatorDashboardData> {
+  const params = new URLSearchParams();
+  if (query.page !== undefined) params.set('page', String(query.page));
+  if (query.size !== undefined) params.set('size', String(query.size));
+  if (query.status) params.set('status', query.status);
+  if (query.search?.trim()) params.set('search', query.search.trim());
+
+  const qs = params.toString();
+  const response = await fetch(`/api/surveys/creator/dashboard${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<CreatorDashboardData>(response);
+  return envelope.data as CreatorDashboardData;
+}
+
+export async function fetchCreatorSurveyDetail(
+  surveyId: number
+): Promise<CreatorSurveyDashboardItem> {
+  const response = await fetch(`/api/surveys/creator/surveys/${surveyId}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<CreatorSurveyDashboardItem>(response);
+  return envelope.data as CreatorSurveyDashboardItem;
 }
 
 export async function createSurveyDraft(

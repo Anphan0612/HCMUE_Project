@@ -4,17 +4,19 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
 import vn.edu.hcmue.nckh.auth.ClientIpResolver;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
-import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
+import vn.edu.hcmue.nckh.survey.dto.CreatorDashboardResponse;
+import vn.edu.hcmue.nckh.survey.dto.CreatorSurveyDashboardItemResponse;
 import vn.edu.hcmue.nckh.survey.dto.SubmitSurveyForApprovalRequest;
+import vn.edu.hcmue.nckh.survey.dto.SurveyCatalogItemResponse;
 import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
 import vn.edu.hcmue.nckh.user.User;
 
@@ -26,10 +28,16 @@ import java.util.List;
 public class SurveyController {
 
     private final SurveyService surveyService;
+    private final SurveyDiscoveryService surveyDiscoveryService;
     private final ClientIpResolver clientIpResolver;
 
-    public SurveyController(SurveyService surveyService, ClientIpResolver clientIpResolver) {
+    public SurveyController(
+            SurveyService surveyService,
+            SurveyDiscoveryService surveyDiscoveryService,
+            ClientIpResolver clientIpResolver
+    ) {
         this.surveyService = surveyService;
+        this.surveyDiscoveryService = surveyDiscoveryService;
         this.clientIpResolver = clientIpResolver;
     }
 
@@ -50,16 +58,89 @@ public class SurveyController {
         return ResponseEntity.ok(ApiResponse.ok(responses));
     }
 
-    @GetMapping("/mine")
-    @Operation(summary = "Lấy danh sách toàn bộ khảo sát của chính người đăng (nháp, chờ duyệt, đang mở, đã hủy)")
-    public ResponseEntity<ApiResponse<List<SurveyResponse>>> getMySurveys(
+    @GetMapping("/catalog")
+    @Operation(summary = "Danh sách khảo sát ACTIVE có lọc, phân trang và đánh giá điều kiện theo hồ sơ tự khai")
+    public ResponseEntity<ApiResponse<PagedResponse<SurveyCatalogItemResponse>>> getActiveCatalog(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "12") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String faculty,
+            @RequestParam(required = false) String major,
+            @RequestParam(required = false) Integer academicYear,
+            @RequestParam(required = false) String pricingTier,
+            @RequestParam(required = false) Integer maxDurationMinutes,
+            @RequestParam(required = false) Long minRewardVnd,
+            @RequestParam(defaultValue = "false") boolean eligibleOnly,
+            @RequestParam(defaultValue = "newest") String sort,
             @AuthenticationPrincipal User currentUser
     ) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        PagedResponse<SurveyCatalogItemResponse> result = surveyDiscoveryService.listActiveCatalog(
+                principal,
+                page,
+                size,
+                search,
+                faculty,
+                major,
+                academicYear,
+                pricingTier,
+                maxDurationMinutes,
+                minRewardVnd,
+                eligibleOnly,
+                sort
+        );
+        return ResponseEntity.ok(ApiResponse.ok(result));
+    }
+
+    @GetMapping("/mine")
+    @Operation(summary = "Lấy danh sách toàn bộ khảo sát của chính người đăng (nháp, chờ duyệt, đang mở, đã hủy)")
+    public ResponseEntity<ApiResponse<List<SurveyResponse>>> getMySurveys(
+            @RequestParam(required = false) Long creatorId,
+            @AuthenticationPrincipal User currentUser
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        if (creatorId != null) {
+            PrincipalAssertions.requireSameUser(principal, creatorId);
+        }
         List<SurveyResponse> responses = surveyService.getSurveysByCreator(principal.getId()).stream()
                 .map(s -> SurveyResponse.from(s, true))
                 .toList();
         return ResponseEntity.ok(ApiResponse.ok(responses));
+    }
+
+    @GetMapping("/creator/dashboard")
+    @Operation(summary = "Dashboard người đăng: KPI tổng hợp, số dư mô phỏng, ngân sách tạm giữ và danh sách khảo sát phân trang")
+    public ResponseEntity<ApiResponse<CreatorDashboardResponse>> getCreatorDashboard(
+            @RequestParam(required = false) Long creatorId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "ALL") String status,
+            @RequestParam(required = false) String search,
+            @AuthenticationPrincipal User currentUser
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        if (creatorId != null) {
+            PrincipalAssertions.requireSameUser(principal, creatorId);
+        }
+        CreatorDashboardResponse response = surveyDiscoveryService.getCreatorDashboard(
+                principal,
+                page,
+                size,
+                status,
+                search
+        );
+        return ResponseEntity.ok(ApiResponse.ok(response));
+    }
+
+    @GetMapping("/creator/surveys/{id}")
+    @Operation(summary = "Xem chi tiết vận hành khảo sát (chỉ chủ sở hữu, kể cả khi ACTIVE)")
+    public ResponseEntity<ApiResponse<CreatorSurveyDashboardItemResponse>> getCreatorSurveyDetail(
+            @PathVariable Long id,
+            @AuthenticationPrincipal User currentUser
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        CreatorSurveyDashboardItemResponse detail = surveyDiscoveryService.getCreatorSurveyDetail(id, principal);
+        return ResponseEntity.ok(ApiResponse.ok(detail));
     }
 
     @GetMapping("/{id}")
@@ -70,17 +151,10 @@ public class SurveyController {
             HttpServletRequest httpRequest
     ) {
         User principal = PrincipalAssertions.requireAuthenticated(currentUser);
-        Survey survey = surveyService.getById(id);
         boolean verifiedAdmin = isVerifiedAdmin(principal, httpRequest);
-        boolean isCreator = survey.getCreatorId() != null && survey.getCreatorId().equals(principal.getId());
-        if (!"ACTIVE".equalsIgnoreCase(survey.getStatus()) && !isCreator && !verifiedAdmin) {
-            throw new BusinessException(
-                    "Bạn không có quyền xem khảo sát này.",
-                    HttpStatus.FORBIDDEN,
-                    "ACCESS_DENIED"
-            );
-        }
-        return ResponseEntity.ok(ApiResponse.ok(SurveyResponse.from(survey, isCreator || verifiedAdmin)));
+        return ResponseEntity.ok(ApiResponse.ok(
+                surveyDiscoveryService.getSurveyDetail(id, principal, verifiedAdmin)
+        ));
     }
 
     @PostMapping
