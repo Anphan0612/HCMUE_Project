@@ -318,6 +318,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
       quoteRequestSeqRef.current += 1;
       setServerQuote(null);
       setQuoteError(null);
+      setIsQuoting(false);
       return;
     }
     const duration = Number(form.durationMinutes.trim());
@@ -344,6 +345,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
       quoteRequestSeqRef.current += 1;
       setServerQuote(null);
       setQuoteError(null);
+      setIsQuoting(false);
     }
   };
 
@@ -1023,7 +1025,12 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                       </span>
                     </div>
                   </div>
-                ) : quoteError || !isQuoting ? (
+                ) : (isLoadingMeta || isQuoting) && !quoteError ? (
+                  <div className="flex items-center gap-2 text-indigo-800 py-2">
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Đang tải báo giá chính thức từ máy chủ...</span>
+                  </div>
+                ) : (
                   <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-900 flex flex-wrap items-center justify-between gap-2">
                     <span>{quoteError ?? 'Chưa có báo giá chính thức từ máy chủ.'}</span>
                     {draftRecord && (
@@ -1035,11 +1042,6 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                         Thử lấy lại báo giá
                       </button>
                     )}
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-indigo-800 py-2">
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Đang tải báo giá chính thức từ máy chủ...</span>
                   </div>
                 )}
               </div>
