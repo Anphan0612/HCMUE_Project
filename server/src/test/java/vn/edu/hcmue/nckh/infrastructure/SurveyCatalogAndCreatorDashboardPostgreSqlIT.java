@@ -756,28 +756,36 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
         CyclicBarrier barrier = new CyclicBarrier(2);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<Integer> f1 = pool.submit(() -> {
+            Future<String[]> f1 = pool.submit(() -> {
                 barrier.await(5, TimeUnit.SECONDS);
-                return mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                MvcResult res = mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
                                 .cookie(xsrf, studentBSession)
                                 .header("X-XSRF-TOKEN", xsrf.getValue())
                                 .param("studentId", String.valueOf(studentB.getId()))
                                 .param("completionCode", "code-creator-a")
                                 .param("durationSeconds", "200"))
-                        .andReturn().getResponse().getStatus();
+                        .andReturn();
+                JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());
+                return new String[] { String.valueOf(res.getResponse().getStatus()), body.path("errorCode").asText("") };
             });
-            Future<Integer> f2 = pool.submit(() -> {
+            Future<String[]> f2 = pool.submit(() -> {
                 barrier.await(5, TimeUnit.SECONDS);
-                return mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                MvcResult res = mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
                                 .cookie(xsrf, studentBSession)
                                 .header("X-XSRF-TOKEN", xsrf.getValue())
                                 .param("studentId", String.valueOf(studentB.getId()))
                                 .param("completionCode", "CODE-CREATOR-A")
                                 .param("durationSeconds", "200"))
-                        .andReturn().getResponse().getStatus();
+                        .andReturn();
+                JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());
+                return new String[] { String.valueOf(res.getResponse().getStatus()), body.path("errorCode").asText("") };
             });
-            List<Integer> statuses = List.of(f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS));
-            assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+            List<String[]> results = List.of(f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS));
+            List<String> okResults = results.stream().filter(r -> "200".equals(r[0])).map(r -> r[0]).toList();
+            List<String[]> conflictResults = results.stream().filter(r -> "409".equals(r[0])).toList();
+            assertThat(okResults).hasSize(1);
+            assertThat(conflictResults).hasSize(1);
+            assertThat(conflictResults.get(0)[1]).isEqualTo("ALREADY_SUBMITTED");
         } finally {
             pool.shutdownNow();
         }
@@ -825,6 +833,34 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
         );
         assertThat(storedCode).isEqualTo("[VERIFIED]");
 
+        // R3-M1: Hold-backed EVENT_REWARD journal cannot be directly reversed via admin /reverse endpoint
+        Long rewardJournalId = jdbc.queryForObject(
+                """
+                SELECT j.id FROM ledger_journals j
+                JOIN ledger_entries e ON e.journal_id = j.id
+                WHERE j.event_type = 'REWARD' AND e.survey_id = ? AND e.account_code = 'survey_free'
+                LIMIT 1
+                """,
+                Long.class,
+                activeSurveyA
+        );
+        Long journalCountBeforeRev = jdbc.queryForObject("SELECT COUNT(*) FROM ledger_journals", Long.class);
+        mvc.perform(post("/api/admin/ledger/journals/" + rewardJournalId + "/reverse")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Attempt reverse hold-backed reward\",\"idempotencyKey\":\"rev-hold-reward-" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("HOLD_REWARD_NOT_REVERSIBLE"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ledger_journals", Long.class)).isEqualTo(journalCountBeforeRev);
+        assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, studentB.getId()))
+                .isEqualTo(expectedRewardPerResponse);
+        assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, creatorA.getId()))
+                .isEqualTo(expectedHoldTotal - expectedPricePerResponse);
+        assertThat(jdbc.queryForObject("SELECT wh.remaining_vnd FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?", Long.class, activeSurveyA))
+                .isEqualTo(expectedHoldTotal - expectedPricePerResponse);
+
         // Subsequent duplicate submission explicitly returns 409 ALREADY_SUBMITTED
         mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
                         .cookie(xsrf, studentBSession)
@@ -842,5 +878,53 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value(activeSurveyA));
+
+        // Exhaust remaining 9 slots -> survey becomes COMPLETED, hold becomes SETTLED (remaining_vnd == 0), pending_balance == 0
+        for (int slot = 2; slot <= 10; slot++) {
+            String email = "student-slot-" + slot + "@example.invalid";
+            Cookie slotSession = loginStudent(email, "Slot Student " + slot);
+            User slotUser = userRepository.findByEmail(email).orElseThrow();
+            slotUser.setFacultyName("CNTT");
+            slotUser.setMajorName("Kỹ thuật phần mềm");
+            slotUser.setAcademicYear(3);
+            userRepository.saveAndFlush(slotUser);
+
+            mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                            .cookie(xsrf, slotSession)
+                            .header("X-XSRF-TOKEN", xsrf.getValue())
+                            .param("studentId", String.valueOf(slotUser.getId()))
+                            .param("completionCode", "CODE-CREATOR-A")
+                            .param("durationSeconds", "200"))
+                    .andExpect(status().isOk());
+        }
+
+        assertThat(jdbc.queryForObject("SELECT status FROM surveys WHERE id = ?", String.class, activeSurveyA))
+                .isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT current_responses FROM surveys WHERE id = ?", Integer.class, activeSurveyA))
+                .isEqualTo(10);
+        assertThat(jdbc.queryForObject("SELECT wh.status FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?", String.class, activeSurveyA))
+                .isEqualTo("SETTLED");
+        assertThat(jdbc.queryForObject("SELECT wh.remaining_vnd FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?", Long.class, activeSurveyA))
+                .isEqualTo(0L);
+        assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, creatorA.getId()))
+                .isEqualTo(0L);
+        assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'", Long.class, activeSurveyA))
+                .isEqualTo(20_000L);
+
+        // 11th eligible student cannot submit once COMPLETED
+        Cookie lateSession = loginStudent("student-slot-11@example.invalid", "Late Student");
+        User lateUser = userRepository.findByEmail("student-slot-11@example.invalid").orElseThrow();
+        lateUser.setFacultyName("CNTT");
+        lateUser.setMajorName("Kỹ thuật phần mềm");
+        lateUser.setAcademicYear(3);
+        userRepository.saveAndFlush(lateUser);
+        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                        .cookie(xsrf, lateSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(lateUser.getId()))
+                        .param("completionCode", "CODE-CREATOR-A")
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_ACTIVE"));
     }
 }

@@ -542,7 +542,7 @@ public class SurveyDiscoveryService {
                        s.updated_at
                 FROM surveys s
                 LEFT JOIN research_groups rg ON rg.id = s.research_group_id
-                LEFT JOIN wallet_holds wh ON wh.id = s.approval_hold_id AND wh.book_code = 'SIMULATED'
+                LEFT JOIN wallet_holds wh ON wh.id = s.approval_hold_id AND wh.book_code = 'SIMULATED' AND wh.survey_id = s.id
                 """;
     }
 

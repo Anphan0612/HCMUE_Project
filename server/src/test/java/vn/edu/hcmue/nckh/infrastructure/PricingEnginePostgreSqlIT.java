@@ -500,6 +500,12 @@ class PricingEnginePostgreSqlIT {
         );
         assertThat(creatorPendingAfter).isEqualTo(190_000L);
         assertThat(holdRemainingAfter).isEqualTo(190_000L);
+        Long platformRevenue = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'",
+                Long.class,
+                survey1Id
+        );
+        assertThat(platformRevenue).isEqualTo(4_000L);
 
         // 5. New Survey #2 uses v2 snapshot
         mvc.perform(post("/api/surveys?creatorId=" + student.getId())

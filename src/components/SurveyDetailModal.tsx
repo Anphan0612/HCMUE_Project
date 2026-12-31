@@ -395,7 +395,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
                   {creatorDetail.approvalHoldId != null && (
                     <div className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 tabular-nums">
-                      <strong>Hold #{creatorDetail.approvalHoldId}</strong> ({creatorDetail.holdStatus ?? 'ACTIVE'}):
+                      <strong>Hold #{creatorDetail.approvalHoldId}</strong> ({creatorDetail.holdStatus ?? '—'}):
                       tạm giữ <span className="font-mono font-semibold">{formatVnd(creatorDetail.holdAmountVnd ?? creatorDetail.totalBudget)}</span>,
                       còn lại <span className="font-mono font-semibold">{formatVnd(creatorDetail.holdRemainingVnd ?? 0)}</span>.
                     </div>

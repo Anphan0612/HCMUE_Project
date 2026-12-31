@@ -646,7 +646,7 @@ public class LedgerService {
             long platformFeePerResponseVnd,
             String surveyTitle
     ) {
-        assertSimulatedBookOnly(BOOK_SIMULATED);
+        assertSimulatedBookOnly(releaseMode);
         if (creatorId == studentId) {
             throw new BusinessException(
                     "Chủ sở hữu khảo sát không thể tự tham gia khảo sát của chính mình.",
@@ -760,7 +760,7 @@ public class LedgerService {
         }
 
         String nextHoldStatus = newHoldRemaining == 0L ? "SETTLED" : "ACTIVE";
-        jdbcTemplate.update(
+        int holdUpdated = jdbcTemplate.update(
                 """
                 UPDATE wallet_holds
                 SET remaining_vnd = ?,
@@ -774,6 +774,13 @@ public class LedgerService {
                 BOOK_SIMULATED,
                 surveyId
         );
+        if (holdUpdated != 1) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách của khảo sát không còn hiệu lực.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
 
         String referenceCode = generateReferenceCode("REWARD");
         String description = truncate("Quyết toán phản hồi khảo sát #" + surveyId + ": " + (surveyTitle == null ? "" : surveyTitle), MAX_REASON_LENGTH);
@@ -1046,6 +1053,17 @@ public class LedgerService {
                     HttpStatus.CONFLICT,
                     "JOURNAL_ALREADY_REVERSED"
             );
+        }
+        if (EVENT_REWARD.equals(original.eventType())) {
+            boolean holdBackedReward = original.entries().stream()
+                    .anyMatch(e -> ACCOUNT_SURVEY_FREE.equals(e.accountCode()) && e.walletId() != null);
+            if (holdBackedReward) {
+                throw new BusinessException(
+                        "Không thể đảo trực tiếp bút toán thưởng gắn tạm giữ khảo sát; hãy xử lý hoàn/tranh chấp theo quy trình khảo sát (Sprint 4).",
+                        HttpStatus.CONFLICT,
+                        "HOLD_REWARD_NOT_REVERSIBLE"
+                );
+            }
         }
 
         Map<Long, WalletDelta> deltas = new HashMap<>();

@@ -201,6 +201,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
         setCatalogPage(result.totalPages - 1);
         return;
       }
+      if (result.totalPages === 0 && catalogPage > 0) {
+        setCatalogPage(0);
+        return;
+      }
       setCatalogData(result);
     } catch (err) {
       if (seq !== catalogReqSeqRef.current) return;
@@ -661,13 +665,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                 </div>
               </form>
 
-              {catalogError && (
+              {catalogError ? (
                 <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
                   {catalogError}
                 </div>
-              )}
-
-              {!catalogData || catalogData.items.length === 0 ? (
+              ) : !catalogData || catalogData.items.length === 0 ? (
                 <div className="space-y-3">
                   <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-600">
                     {catalogLoading
