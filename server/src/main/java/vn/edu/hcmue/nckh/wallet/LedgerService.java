@@ -1,0 +1,1299 @@
+package vn.edu.hcmue.nckh.wallet;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import vn.edu.hcmue.nckh.admin.AuditLogService;
+import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
+import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
+import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.user.User;
+import vn.edu.hcmue.nckh.wallet.dto.AdminTestCreditRequest;
+import vn.edu.hcmue.nckh.wallet.dto.LedgerEntryResponse;
+import vn.edu.hcmue.nckh.wallet.dto.LedgerJournalResponse;
+import vn.edu.hcmue.nckh.wallet.dto.ReverseJournalRequest;
+import vn.edu.hcmue.nckh.wallet.dto.WalletHoldResponse;
+import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
+import vn.edu.hcmue.nckh.wallet.dto.WalletTransactionResponse;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Immutable double-entry VND ledger and wallet/hold service (S3-02).
+ *
+ * Invariants:
+ * - Zero floating-point arithmetic (pure long / BIGINT VND with exact overflow checks).
+ * - Every journal strictly balances: SUM(DEBIT) == SUM(CREDIT).
+ * - Canonical lock order: IDEM advisory lock -> REV advisory lock -> wallets (id ASC).
+ * - Corrections are performed solely via compensating reversal journals (DB triggers forbid UPDATE/DELETE).
+ * - Test-balance grants fail closed unless releaseMode == SIMULATED and testCreditEnabled == true.
+ */
+@Service
+public class LedgerService {
+
+    public static final String BOOK_SIMULATED = "SIMULATED";
+    public static final String CURRENCY_VND = "VND";
+
+    public static final String DIRECTION_DEBIT = "DEBIT";
+    public static final String DIRECTION_CREDIT = "CREDIT";
+
+    public static final String ACCOUNT_MOCK_CASH_SOURCE = "mock_cash_source";
+    public static final String ACCOUNT_CREATOR_AVAILABLE = "creator_available";
+    public static final String ACCOUNT_SURVEY_FREE = "survey_free";
+    public static final String ACCOUNT_STUDENT_AVAILABLE = "student_available";
+    public static final String ACCOUNT_STUDENT_WITHDRAWING = "student_withdrawing";
+
+    public static final String EVENT_TEST_CREDIT = "TEST_CREDIT";
+    public static final String EVENT_HOLD_BUDGET = "HOLD_BUDGET";
+    public static final String EVENT_REWARD = "REWARD";
+    public static final String EVENT_WITHDRAWAL_REQUEST = "WITHDRAWAL_REQUEST";
+    public static final String EVENT_COMPENSATING_REVERSAL = "COMPENSATING_REVERSAL";
+
+    public static final long MAX_TEST_CREDIT_VND = 100_000_000L;
+    public static final long MIN_WITHDRAWAL_VND = 30_000L;
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int RECENT_TX_LIMIT = 50;
+    private static final int MIN_REASON_LENGTH = 3;
+    private static final int MAX_REASON_LENGTH = 500;
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
+    private static final Set<String> VALID_DIRECTIONS = Set.of(DIRECTION_DEBIT, DIRECTION_CREDIT);
+
+    private final JdbcTemplate jdbcTemplate;
+    private final AuditLogService auditLogService;
+    private final ObjectMapper objectMapper;
+    private final String releaseMode;
+    private final boolean testCreditEnabled;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    public LedgerService(
+            JdbcTemplate jdbcTemplate,
+            AuditLogService auditLogService,
+            ObjectMapper objectMapper,
+            @Value("${app.wallet.release-mode:SIMULATED}") String releaseMode,
+            @Value("${app.wallet.test-credit-enabled:true}") boolean testCreditEnabled
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.auditLogService = auditLogService;
+        this.objectMapper = objectMapper;
+        this.releaseMode = releaseMode == null ? "" : releaseMode.trim().toUpperCase(Locale.ROOT);
+        this.testCreditEnabled = testCreditEnabled;
+    }
+
+    public String getReleaseMode() {
+        return releaseMode;
+    }
+
+    public boolean isTestCreditEnabled() {
+        return testCreditEnabled;
+    }
+
+    public void assertSimulatedTestCreditAllowed() {
+        if (!BOOK_SIMULATED.equals(releaseMode)) {
+            throw new BusinessException(
+                    "Chế độ tiền thật chưa được kích hoạt (Gate B đóng). Cấp số dư test chỉ khả dụng ở chế độ SIMULATED.",
+                    HttpStatus.FORBIDDEN,
+                    "SIMULATED_MODE_REQUIRED"
+            );
+        }
+        if (!testCreditEnabled) {
+            throw new BusinessException(
+                    "Công cụ cấp số dư thử nghiệm đang bị tắt trên môi trường này.",
+                    HttpStatus.FORBIDDEN,
+                    "TEST_CREDIT_DISABLED"
+            );
+        }
+    }
+
+    public long assertBalanced(List<LedgerEntrySpec> entries) {
+        if (entries == null || entries.isEmpty()) {
+            throw new IllegalStateException("Ledger journal must contain at least two balanced entries");
+        }
+        long debitTotal = 0L;
+        long creditTotal = 0L;
+        try {
+            for (LedgerEntrySpec entry : entries) {
+                if (entry == null || entry.amountVnd() <= 0L) {
+                    throw new BusinessException(
+                            "Số tiền bút toán sổ cái phải lớn hơn 0.",
+                            HttpStatus.BAD_REQUEST,
+                            "INVALID_AMOUNT"
+                    );
+                }
+                if (!VALID_DIRECTIONS.contains(entry.direction())) {
+                    throw new IllegalStateException("Invalid ledger entry direction: " + entry.direction());
+                }
+                if (DIRECTION_DEBIT.equals(entry.direction())) {
+                    debitTotal = Math.addExact(debitTotal, entry.amountVnd());
+                } else {
+                    creditTotal = Math.addExact(creditTotal, entry.amountVnd());
+                }
+            }
+        } catch (ArithmeticException ex) {
+            throw new BusinessException(
+                    "Tổng giá trị bút toán vượt quá giới hạn tính toán hợp lệ.",
+                    HttpStatus.BAD_REQUEST,
+                    "AMOUNT_OVERFLOW"
+            );
+        }
+        if (debitTotal != creditTotal) {
+            throw new IllegalStateException(
+                    "Ledger journal is unbalanced: debit=" + debitTotal + ", credit=" + creditTotal
+            );
+        }
+        return debitTotal;
+    }
+
+    @Transactional
+    public WalletSummaryResponse getWalletSummary(long userId) {
+        ensureWalletRowExists(userId);
+        WalletRow wallet = loadWalletByUserId(userId);
+
+        List<WalletHoldResponse> activeHolds = jdbcTemplate.query(
+                """
+                SELECT id, survey_id, reference_code, amount_vnd, remaining_vnd, status, created_at, updated_at
+                FROM wallet_holds
+                WHERE wallet_id = ? AND status = 'ACTIVE'
+                ORDER BY created_at DESC, id DESC
+                """,
+                (rs, rowNum) -> {
+                    long surveyIdVal = rs.getLong("survey_id");
+                    Long surveyId = rs.wasNull() ? null : surveyIdVal;
+                    Timestamp createdAt = rs.getTimestamp("created_at");
+                    Timestamp updatedAt = rs.getTimestamp("updated_at");
+                    return new WalletHoldResponse(
+                            rs.getLong("id"),
+                            surveyId,
+                            rs.getString("reference_code"),
+                            rs.getLong("amount_vnd"),
+                            rs.getLong("remaining_vnd"),
+                            rs.getString("status"),
+                            createdAt == null ? null : createdAt.toInstant(),
+                            updatedAt == null ? null : updatedAt.toInstant()
+                    );
+                },
+                wallet.id()
+        );
+
+        List<WalletTransactionResponse> recentTransactions = jdbcTemplate.query(
+                """
+                SELECT id, type, amount, balance_after, reference_code, description, status, created_at
+                FROM transactions
+                WHERE wallet_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (rs, rowNum) -> {
+                    Timestamp createdAt = rs.getTimestamp("created_at");
+                    return new WalletTransactionResponse(
+                            rs.getLong("id"),
+                            rs.getString("type"),
+                            rs.getLong("amount"),
+                            rs.getLong("balance_after"),
+                            rs.getString("reference_code"),
+                            rs.getString("description"),
+                            rs.getString("status"),
+                            createdAt == null ? null : createdAt.toInstant()
+                    );
+                },
+                wallet.id(),
+                RECENT_TX_LIMIT
+        );
+
+        return new WalletSummaryResponse(
+                wallet.id(),
+                wallet.userId(),
+                wallet.bookCode(),
+                releaseMode,
+                wallet.availableBalance(),
+                wallet.pendingBalance(),
+                wallet.totalEarned(),
+                activeHolds,
+                recentTransactions
+        );
+    }
+
+    @Transactional
+    public LedgerJournalResponse grantTestCredit(
+            User currentUser,
+            AdminTestCreditRequest request,
+            String clientIp
+    ) {
+        User admin = PrincipalAssertions.requireAdmin(currentUser);
+        assertSimulatedTestCreditAllowed();
+
+        long targetUserId = request.targetUserId();
+        long amountVnd = request.amountVnd();
+        if (targetUserId <= 0L) {
+            throw new BusinessException("Mã người dùng không hợp lệ.", HttpStatus.BAD_REQUEST, "VALIDATION_ERROR");
+        }
+        if (amountVnd < 1L || amountVnd > MAX_TEST_CREDIT_VND) {
+            throw new BusinessException(
+                    "Số tiền cấp thử nghiệm phải từ 1đ đến 100.000.000đ.",
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_AMOUNT"
+            );
+        }
+        String trimmedReason = requireReason(request.reason());
+        String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
+        String fingerprint = sha256Hex(EVENT_TEST_CREDIT + "|" + targetUserId + "|" + amountVnd);
+
+        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + idempotencyKey);
+
+        LedgerJournalResponse existing = findJournalByIdempotency(BOOK_SIMULATED, idempotencyKey, fingerprint);
+        if (existing != null) {
+            return existing;
+        }
+
+        Integer userExists = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM users WHERE id = ?",
+                Integer.class,
+                targetUserId
+        );
+        if (userExists == null || userExists == 0) {
+            throw new BusinessException("Không tìm thấy tài khoản người dùng nhận số dư.", HttpStatus.NOT_FOUND, "USER_NOT_FOUND");
+        }
+
+        ensureWalletRowExists(targetUserId);
+        WalletRow wallet = lockWalletByUserId(targetUserId);
+        final long newAvailable;
+        try {
+            newAvailable = Math.addExact(wallet.availableBalance(), amountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư ví vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = ?, version = version + 1, updated_at = clock_timestamp()
+                WHERE id = ?
+                """,
+                newAvailable,
+                wallet.id()
+        );
+
+        String referenceCode = generateReferenceCode("SIM-CR");
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(null, ACCOUNT_MOCK_CASH_SOURCE, DIRECTION_DEBIT, amountVnd, null, null),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_CREATOR_AVAILABLE, DIRECTION_CREDIT, amountVnd, newAvailable, null)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_TEST_CREDIT,
+                referenceCode,
+                idempotencyKey,
+                fingerprint,
+                null,
+                admin.getId(),
+                trimmedReason,
+                entries
+        );
+
+        insertTransactionProjection(
+                wallet.id(),
+                EVENT_TEST_CREDIT,
+                amountVnd,
+                newAvailable,
+                referenceCode,
+                "[MÔ PHỎNG] " + trimmedReason
+        );
+
+        Map<String, Object> auditMeta = new LinkedHashMap<>();
+        auditMeta.put("journalId", journalId);
+        auditMeta.put("referenceCode", referenceCode);
+        auditMeta.put("idempotencyKey", idempotencyKey);
+        auditMeta.put("amountVnd", amountVnd);
+        auditMeta.put("balanceAfterVnd", newAvailable);
+        auditMeta.put("bookCode", BOOK_SIMULATED);
+        auditLogService.record(
+                "TEST_BALANCE_GRANTED",
+                admin.getId(),
+                targetUserId,
+                trimmedReason,
+                clientIp,
+                toJson(auditMeta)
+        );
+
+        return loadJournalById(journalId);
+    }
+
+    @Transactional
+    public LedgerJournalResponse holdBudget(
+            long userId,
+            long amountVnd,
+            Long surveyId,
+            String surveyTitle,
+            String idempotencyKey
+    ) {
+        if (amountVnd <= 0L) {
+            throw new BusinessException("Số tiền tạm giữ phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        String normalizedKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : requireIdempotencyKey(idempotencyKey);
+        String fingerprint = normalizedKey == null
+                ? null
+                : sha256Hex(EVENT_HOLD_BUDGET + "|" + userId + "|" + amountVnd + "|" + (surveyId == null ? "" : surveyId));
+
+        if (normalizedKey != null) {
+            acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + normalizedKey);
+            LedgerJournalResponse existing = findJournalByIdempotency(BOOK_SIMULATED, normalizedKey, fingerprint);
+            if (existing != null) {
+                return existing;
+            }
+        }
+
+        ensureWalletRowExists(userId);
+        WalletRow wallet = lockWalletByUserId(userId);
+        if (wallet.availableBalance() < amountVnd) {
+            throw new BusinessException(
+                    "Số dư khả dụng không đủ để khởi tạo khảo sát này. Cần: "
+                            + amountVnd + "đ, hiện có: " + wallet.availableBalance() + "đ.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_FUNDS"
+            );
+        }
+
+        final long newAvailable;
+        final long newPending;
+        try {
+            newAvailable = Math.subtractExact(wallet.availableBalance(), amountVnd);
+            newPending = Math.addExact(wallet.pendingBalance(), amountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư tạm giữ vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = available_balance - ?,
+                    pending_balance = pending_balance + ?,
+                    version = version + 1,
+                    updated_at = clock_timestamp()
+                WHERE id = ? AND available_balance >= ?
+                """,
+                amountVnd,
+                amountVnd,
+                wallet.id(),
+                amountVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException("Số dư khả dụng không đủ để tạm giữ ngân sách.", HttpStatus.BAD_REQUEST, "INSUFFICIENT_FUNDS");
+        }
+
+        String referenceCode = generateReferenceCode("HOLD");
+        String description = truncate("Tạm giữ ngân sách cho đề tài khảo sát: " + (surveyTitle == null ? "" : surveyTitle), MAX_REASON_LENGTH);
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_CREATOR_AVAILABLE, DIRECTION_DEBIT, amountVnd, newAvailable, surveyId),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_SURVEY_FREE, DIRECTION_CREDIT, amountVnd, newPending, surveyId)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_HOLD_BUDGET,
+                referenceCode,
+                normalizedKey,
+                fingerprint,
+                null,
+                userId,
+                description,
+                entries
+        );
+
+        jdbcTemplate.update(
+                """
+                INSERT INTO wallet_holds (
+                    book_code, wallet_id, survey_id, journal_id,
+                    reference_code, idempotency_key, amount_vnd, remaining_vnd, status,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', clock_timestamp(), clock_timestamp())
+                """,
+                BOOK_SIMULATED,
+                wallet.id(),
+                surveyId,
+                journalId,
+                referenceCode,
+                normalizedKey,
+                amountVnd,
+                amountVnd
+        );
+
+        insertTransactionProjection(
+                wallet.id(),
+                EVENT_HOLD_BUDGET,
+                amountVnd,
+                newAvailable,
+                referenceCode,
+                description
+        );
+
+        return loadJournalById(journalId);
+    }
+
+    @Transactional
+    public LedgerJournalResponse rewardStudent(long studentId, long rewardAmountVnd, Long surveyId, String surveyTitle) {
+        if (rewardAmountVnd <= 0L) {
+            throw new BusinessException("Số tiền thưởng phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+
+        ensureWalletRowExists(studentId);
+        WalletRow wallet = lockWalletByUserId(studentId);
+        final long newAvailable;
+        final long newTotalEarned;
+        try {
+            newAvailable = Math.addExact(wallet.availableBalance(), rewardAmountVnd);
+            newTotalEarned = Math.addExact(wallet.totalEarned(), rewardAmountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư thưởng vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = ?,
+                    total_earned = ?,
+                    version = version + 1,
+                    updated_at = clock_timestamp()
+                WHERE id = ?
+                """,
+                newAvailable,
+                newTotalEarned,
+                wallet.id()
+        );
+
+        String referenceCode = generateReferenceCode("REWARD");
+        String description = truncate("Thưởng hoàn thành khảo sát: " + (surveyTitle == null ? "" : surveyTitle), MAX_REASON_LENGTH);
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(null, ACCOUNT_SURVEY_FREE, DIRECTION_DEBIT, rewardAmountVnd, null, surveyId),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_STUDENT_AVAILABLE, DIRECTION_CREDIT, rewardAmountVnd, newAvailable, surveyId)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_REWARD,
+                referenceCode,
+                null,
+                null,
+                null,
+                studentId,
+                description,
+                entries
+        );
+
+        insertTransactionProjection(
+                wallet.id(),
+                EVENT_REWARD,
+                rewardAmountVnd,
+                newAvailable,
+                referenceCode,
+                description
+        );
+
+        return loadJournalById(journalId);
+    }
+
+    @Transactional
+    public LedgerJournalResponse requestWithdrawal(long userId, long amountVnd, String bankInfo) {
+        if (amountVnd < MIN_WITHDRAWAL_VND) {
+            throw new BusinessException(
+                    "Hạn mức rút tiền tối thiểu là 30.000 VNĐ theo quy định PRD",
+                    HttpStatus.BAD_REQUEST,
+                    "MIN_WITHDRAWAL_30K"
+            );
+        }
+
+        ensureWalletRowExists(userId);
+        WalletRow wallet = lockWalletByUserId(userId);
+        if (wallet.availableBalance() < amountVnd) {
+            throw new BusinessException(
+                    "Số dư khả dụng không đủ để rút tiền.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_BALANCE"
+            );
+        }
+
+        final long newAvailable;
+        final long newPending;
+        try {
+            newAvailable = Math.subtractExact(wallet.availableBalance(), amountVnd);
+            newPending = Math.addExact(wallet.pendingBalance(), amountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư rút tiền vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = available_balance - ?,
+                    pending_balance = pending_balance + ?,
+                    version = version + 1,
+                    updated_at = clock_timestamp()
+                WHERE id = ? AND available_balance >= ?
+                """,
+                amountVnd,
+                amountVnd,
+                wallet.id(),
+                amountVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException("Số dư khả dụng không đủ để rút tiền.", HttpStatus.BAD_REQUEST, "INSUFFICIENT_BALANCE");
+        }
+
+        String referenceCode = generateReferenceCode("WD");
+        String description = truncate("Yêu cầu rút thưởng mô phỏng (" + maskBankInfo(bankInfo) + ")", MAX_REASON_LENGTH);
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_STUDENT_AVAILABLE, DIRECTION_DEBIT, amountVnd, newAvailable, null),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_STUDENT_WITHDRAWING, DIRECTION_CREDIT, amountVnd, newPending, null)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_WITHDRAWAL_REQUEST,
+                referenceCode,
+                null,
+                null,
+                null,
+                userId,
+                description,
+                entries
+        );
+
+        insertTransactionProjection(
+                wallet.id(),
+                "WITHDRAWAL",
+                amountVnd,
+                newAvailable,
+                referenceCode,
+                description
+        );
+
+        return loadJournalById(journalId);
+    }
+
+    @Transactional
+    public LedgerJournalResponse reverseJournal(
+            User currentUser,
+            long journalId,
+            ReverseJournalRequest request,
+            String clientIp
+    ) {
+        User admin = PrincipalAssertions.requireAdmin(currentUser);
+        String trimmedReason = requireReason(request.reason());
+        String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
+        String fingerprint = sha256Hex(EVENT_COMPENSATING_REVERSAL + "|" + journalId);
+
+        // Canonical lock order: IDEM -> REV -> WALLETS (id ASC)
+        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + idempotencyKey);
+        LedgerJournalResponse replay = findJournalByIdempotency(BOOK_SIMULATED, idempotencyKey, fingerprint);
+        if (replay != null) {
+            return replay;
+        }
+
+        acquireAdvisoryLock("hcmue_ledger_rev:" + journalId);
+
+        LedgerJournalResponse original = findJournalById(journalId);
+        if (original == null) {
+            throw new BusinessException("Không tìm thấy bút toán sổ cái cần đảo.", HttpStatus.NOT_FOUND, "JOURNAL_NOT_FOUND");
+        }
+        if (original.reversesJournalId() != null) {
+            throw new BusinessException(
+                    "Không thể đảo một bút toán bù.",
+                    HttpStatus.CONFLICT,
+                    "CANNOT_REVERSE_REVERSAL"
+            );
+        }
+        if (original.reversedByJournalId() != null) {
+            throw new BusinessException(
+                    "Bút toán này đã được đảo bằng bút toán bù #" + original.reversedByJournalId() + ".",
+                    HttpStatus.CONFLICT,
+                    "JOURNAL_ALREADY_REVERSED"
+            );
+        }
+
+        Map<Long, WalletDelta> deltas = new HashMap<>();
+        Long holdIdToRelease = null;
+        long holdAmountToRelease = 0L;
+
+        if (EVENT_HOLD_BUDGET.equals(original.eventType())) {
+            List<Map<String, Object>> holds = jdbcTemplate.queryForList(
+                    "SELECT id, amount_vnd, remaining_vnd, status FROM wallet_holds WHERE journal_id = ? FOR UPDATE",
+                    journalId
+            );
+            if (!holds.isEmpty()) {
+                Map<String, Object> hold = holds.get(0);
+                String status = (String) hold.get("status");
+                long amount = ((Number) hold.get("amount_vnd")).longValue();
+                long remaining = ((Number) hold.get("remaining_vnd")).longValue();
+                if (!"ACTIVE".equals(status) || remaining != amount) {
+                    throw new BusinessException(
+                            "Khoản tạm giữ ngân sách không còn nguyên vẹn để đảo toàn phần.",
+                            HttpStatus.CONFLICT,
+                            "HOLD_NOT_REVERSIBLE"
+                    );
+                }
+                holdIdToRelease = ((Number) hold.get("id")).longValue();
+                holdAmountToRelease = amount;
+            }
+        }
+
+        for (LedgerEntryResponse entry : original.entries()) {
+            if (entry.walletId() == null) {
+                continue;
+            }
+            WalletDelta delta = deltas.computeIfAbsent(entry.walletId(), k -> new WalletDelta());
+            switch (original.eventType()) {
+                case EVENT_TEST_CREDIT -> {
+                    if (ACCOUNT_CREATOR_AVAILABLE.equals(entry.accountCode()) && DIRECTION_CREDIT.equals(entry.direction())) {
+                        delta.availableDelta = Math.subtractExact(delta.availableDelta, entry.amountVnd());
+                    }
+                }
+                case EVENT_HOLD_BUDGET -> {
+                    if (ACCOUNT_CREATOR_AVAILABLE.equals(entry.accountCode()) && DIRECTION_DEBIT.equals(entry.direction())) {
+                        delta.availableDelta = Math.addExact(delta.availableDelta, entry.amountVnd());
+                    } else if (ACCOUNT_SURVEY_FREE.equals(entry.accountCode()) && DIRECTION_CREDIT.equals(entry.direction())) {
+                        delta.pendingDelta = Math.subtractExact(delta.pendingDelta, entry.amountVnd());
+                    }
+                }
+                case EVENT_REWARD -> {
+                    if (ACCOUNT_STUDENT_AVAILABLE.equals(entry.accountCode()) && DIRECTION_CREDIT.equals(entry.direction())) {
+                        delta.availableDelta = Math.subtractExact(delta.availableDelta, entry.amountVnd());
+                        delta.totalEarnedDelta = Math.subtractExact(delta.totalEarnedDelta, entry.amountVnd());
+                    }
+                }
+                case EVENT_WITHDRAWAL_REQUEST -> {
+                    if (ACCOUNT_STUDENT_AVAILABLE.equals(entry.accountCode()) && DIRECTION_DEBIT.equals(entry.direction())) {
+                        delta.availableDelta = Math.addExact(delta.availableDelta, entry.amountVnd());
+                    } else if (ACCOUNT_STUDENT_WITHDRAWING.equals(entry.accountCode()) && DIRECTION_CREDIT.equals(entry.direction())) {
+                        delta.pendingDelta = Math.subtractExact(delta.pendingDelta, entry.amountVnd());
+                    }
+                }
+                default -> throw new BusinessException(
+                        "Loại bút toán " + original.eventType() + " chưa hỗ trợ đảo tự động.",
+                        HttpStatus.CONFLICT,
+                        "EVENT_NOT_REVERSIBLE"
+                );
+            }
+        }
+
+        // Lock all affected wallets in ascending ID order to prevent deadlocks
+        List<Long> sortedWalletIds = new ArrayList<>(new TreeSet<>(deltas.keySet()));
+        Map<Long, WalletRow> lockedWallets = new HashMap<>();
+        for (Long walletId : sortedWalletIds) {
+            lockedWallets.put(walletId, lockWalletById(walletId));
+        }
+
+        Map<Long, WalletRow> updatedWallets = new HashMap<>();
+        try {
+            for (Long walletId : sortedWalletIds) {
+                WalletRow wallet = lockedWallets.get(walletId);
+                WalletDelta delta = deltas.get(walletId);
+                long newAvail = Math.addExact(wallet.availableBalance(), delta.availableDelta);
+                long newPending = Math.addExact(wallet.pendingBalance(), delta.pendingDelta);
+                long newEarned = Math.addExact(wallet.totalEarned(), delta.totalEarnedDelta);
+                if (newAvail < 0L || newPending < 0L || newEarned < 0L) {
+                    throw new BusinessException(
+                            "Không thể đảo bút toán vì số dư ví sẽ bị âm.",
+                            HttpStatus.CONFLICT,
+                            "INSUFFICIENT_FUNDS_FOR_REVERSAL"
+                    );
+                }
+                updatedWallets.put(walletId, new WalletRow(
+                        wallet.id(), wallet.userId(), wallet.bookCode(),
+                        newAvail, newPending, newEarned, wallet.version() + 1L
+                ));
+            }
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Giá trị bút toán bù vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        for (Long walletId : sortedWalletIds) {
+            WalletRow next = updatedWallets.get(walletId);
+            jdbcTemplate.update(
+                    """
+                    UPDATE wallets
+                    SET available_balance = ?, pending_balance = ?, total_earned = ?,
+                        version = version + 1, updated_at = clock_timestamp()
+                    WHERE id = ?
+                    """,
+                    next.availableBalance(),
+                    next.pendingBalance(),
+                    next.totalEarned(),
+                    walletId
+            );
+        }
+
+        List<LedgerEntrySpec> mirroredEntries = new ArrayList<>(original.entries().size());
+        for (LedgerEntryResponse origEntry : original.entries()) {
+            String reversedDirection = DIRECTION_DEBIT.equals(origEntry.direction()) ? DIRECTION_CREDIT : DIRECTION_DEBIT;
+            Long balanceAfter = null;
+            if (origEntry.walletId() != null) {
+                WalletRow after = updatedWallets.get(origEntry.walletId());
+                if (ACCOUNT_CREATOR_AVAILABLE.equals(origEntry.accountCode())
+                        || ACCOUNT_STUDENT_AVAILABLE.equals(origEntry.accountCode())) {
+                    balanceAfter = after.availableBalance();
+                } else {
+                    balanceAfter = after.pendingBalance();
+                }
+            }
+            mirroredEntries.add(new LedgerEntrySpec(
+                    origEntry.walletId(),
+                    origEntry.accountCode(),
+                    reversedDirection,
+                    origEntry.amountVnd(),
+                    balanceAfter,
+                    origEntry.surveyId()
+            ));
+        }
+
+        String referenceCode = generateReferenceCode("REV");
+        String description = truncate("Bút toán bù cho " + original.referenceCode() + ": " + trimmedReason, MAX_REASON_LENGTH);
+        long reversalJournalId = postJournalAndEntries(
+                original.bookCode(),
+                EVENT_COMPENSATING_REVERSAL,
+                referenceCode,
+                idempotencyKey,
+                fingerprint,
+                journalId,
+                admin.getId(),
+                description,
+                mirroredEntries
+        );
+
+        if (holdIdToRelease != null) {
+            jdbcTemplate.update(
+                    """
+                    UPDATE wallet_holds
+                    SET status = 'RELEASED',
+                        remaining_vnd = 0,
+                        release_journal_id = ?,
+                        updated_at = clock_timestamp()
+                    WHERE id = ? AND status = 'ACTIVE' AND remaining_vnd = ?
+                    """,
+                    reversalJournalId,
+                    holdIdToRelease,
+                    holdAmountToRelease
+            );
+        }
+
+        Long primaryTargetUserId = null;
+        for (Long walletId : sortedWalletIds) {
+            WalletRow after = updatedWallets.get(walletId);
+            if (primaryTargetUserId == null) {
+                primaryTargetUserId = after.userId();
+            }
+            String txRef = sortedWalletIds.size() == 1 ? referenceCode : referenceCode + "-W" + walletId;
+            insertTransactionProjection(
+                    walletId,
+                    EVENT_COMPENSATING_REVERSAL,
+                    original.totalAmountVnd(),
+                    after.availableBalance(),
+                    txRef,
+                    description
+            );
+        }
+
+        Map<String, Object> auditMeta = new LinkedHashMap<>();
+        auditMeta.put("originalJournalId", journalId);
+        auditMeta.put("originalReferenceCode", original.referenceCode());
+        auditMeta.put("reversalJournalId", reversalJournalId);
+        auditMeta.put("reversalReferenceCode", referenceCode);
+        auditMeta.put("idempotencyKey", idempotencyKey);
+        auditMeta.put("amountVnd", original.totalAmountVnd());
+        auditMeta.put("bookCode", original.bookCode());
+        auditLogService.record(
+                "LEDGER_JOURNAL_REVERSED",
+                admin.getId(),
+                primaryTargetUserId,
+                trimmedReason,
+                clientIp,
+                toJson(auditMeta)
+        );
+
+        return loadJournalById(reversalJournalId);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<LedgerJournalResponse> listJournals(
+            int page,
+            int size,
+            Long userId,
+            String eventType,
+            String referenceCode
+    ) {
+        int safePage = Math.max(0, Math.min(page, 100_000));
+        int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
+        long offset = (long) safePage * safeSize;
+
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> params = new ArrayList<>();
+        if (userId != null) {
+            where.append("""
+                     AND EXISTS (
+                         SELECT 1 FROM ledger_entries le
+                         JOIN wallets w ON w.id = le.wallet_id
+                         WHERE le.journal_id = j.id AND w.user_id = ?
+                     )
+                    """);
+            params.add(userId);
+        }
+        if (eventType != null && !eventType.isBlank()) {
+            where.append(" AND j.event_type = ?");
+            params.add(eventType.trim().toUpperCase(Locale.ROOT));
+        }
+        if (referenceCode != null && !referenceCode.isBlank()) {
+            where.append(" AND j.reference_code = ?");
+            params.add(referenceCode.trim());
+        }
+
+        Long total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ledger_journals j" + where,
+                Long.class,
+                params.toArray()
+        );
+        long totalElements = total == null ? 0L : total;
+
+        List<Object> dataParams = new ArrayList<>(params);
+        dataParams.add(safeSize);
+        dataParams.add(offset);
+
+        List<JournalHeader> headers = jdbcTemplate.query(
+                """
+                SELECT j.id, j.book_code, j.currency_code, j.event_type, j.reference_code,
+                       j.idempotency_key, j.reverses_journal_id, rev.id AS reversed_by_journal_id,
+                       j.actor_user_id, actor.email AS actor_email, j.description, j.created_at
+                FROM ledger_journals j
+                LEFT JOIN ledger_journals rev ON rev.reverses_journal_id = j.id
+                LEFT JOIN users actor ON actor.id = j.actor_user_id
+                """ + where + " ORDER BY j.created_at DESC, j.id DESC LIMIT ? OFFSET ?",
+                this::mapJournalHeader,
+                dataParams.toArray()
+        );
+
+        Map<Long, List<LedgerEntryResponse>> entriesByJournal = loadEntriesByJournalIds(
+                headers.stream().map(JournalHeader::id).toList()
+        );
+
+        List<LedgerJournalResponse> items = headers.stream()
+                .map(h -> toJournalResponse(h, entriesByJournal.getOrDefault(h.id(), List.of())))
+                .toList();
+
+        int totalPages = totalElements == 0L ? 0 : (int) ((totalElements + safeSize - 1L) / safeSize);
+        return new PagedResponse<>(items, safePage, safeSize, totalElements, totalPages);
+    }
+
+    private long postJournalAndEntries(
+            String bookCode,
+            String eventType,
+            String referenceCode,
+            String idempotencyKey,
+            String requestFingerprint,
+            Long reversesJournalId,
+            Long actorUserId,
+            String description,
+            List<LedgerEntrySpec> entries
+    ) {
+        assertBalanced(entries);
+
+        Long journalId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO ledger_journals (
+                    book_code, currency_code, event_type, reference_code,
+                    idempotency_key, request_fingerprint, reverses_journal_id,
+                    actor_user_id, description, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                bookCode,
+                CURRENCY_VND,
+                eventType,
+                referenceCode,
+                idempotencyKey,
+                requestFingerprint,
+                reversesJournalId,
+                actorUserId,
+                truncate(description, MAX_REASON_LENGTH)
+        );
+        if (journalId == null) {
+            throw new IllegalStateException("Failed to insert ledger_journals row");
+        }
+
+        for (LedgerEntrySpec entry : entries) {
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO ledger_entries (
+                        journal_id, wallet_id, account_code, direction,
+                        amount_vnd, balance_after_vnd, survey_id, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, clock_timestamp())
+                    """,
+                    journalId,
+                    entry.walletId(),
+                    entry.accountCode(),
+                    entry.direction(),
+                    entry.amountVnd(),
+                    entry.balanceAfterVnd(),
+                    entry.surveyId()
+            );
+        }
+
+        return journalId;
+    }
+
+    private void insertTransactionProjection(
+            long walletId,
+            String type,
+            long amountVnd,
+            long balanceAfterVnd,
+            String referenceCode,
+            String description
+    ) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO transactions (
+                    wallet_id, type, amount, balance_after, reference_code, description, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED', clock_timestamp())
+                """,
+                walletId,
+                type,
+                amountVnd,
+                balanceAfterVnd,
+                referenceCode,
+                truncate(description, MAX_REASON_LENGTH)
+        );
+    }
+
+    private LedgerJournalResponse findJournalByIdempotency(
+            String bookCode,
+            String idempotencyKey,
+            String expectedFingerprint
+    ) {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT id, request_fingerprint FROM ledger_journals WHERE book_code = ? AND idempotency_key = ?",
+                bookCode,
+                idempotencyKey
+        );
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> row = rows.get(0);
+        String storedFingerprint = (String) row.get("request_fingerprint");
+        if (expectedFingerprint != null && !expectedFingerprint.equals(storedFingerprint)) {
+            throw new BusinessException(
+                    "Khóa chống lặp (idempotencyKey) đã được sử dụng với nội dung giao dịch khác.",
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_CONFLICT"
+            );
+        }
+        long id = ((Number) row.get("id")).longValue();
+        return loadJournalById(id);
+    }
+
+    private LedgerJournalResponse findJournalById(long journalId) {
+        List<JournalHeader> headers = jdbcTemplate.query(
+                """
+                SELECT j.id, j.book_code, j.currency_code, j.event_type, j.reference_code,
+                       j.idempotency_key, j.reverses_journal_id, rev.id AS reversed_by_journal_id,
+                       j.actor_user_id, actor.email AS actor_email, j.description, j.created_at
+                FROM ledger_journals j
+                LEFT JOIN ledger_journals rev ON rev.reverses_journal_id = j.id
+                LEFT JOIN users actor ON actor.id = j.actor_user_id
+                WHERE j.id = ?
+                """,
+                this::mapJournalHeader,
+                journalId
+        );
+        if (headers.isEmpty()) {
+            return null;
+        }
+        Map<Long, List<LedgerEntryResponse>> entries = loadEntriesByJournalIds(List.of(journalId));
+        return toJournalResponse(headers.get(0), entries.getOrDefault(journalId, List.of()));
+    }
+
+    private LedgerJournalResponse loadJournalById(long journalId) {
+        LedgerJournalResponse journal = findJournalById(journalId);
+        if (journal == null) {
+            throw new IllegalStateException("Expected ledger journal #" + journalId + " to exist");
+        }
+        return journal;
+    }
+
+    private Map<Long, List<LedgerEntryResponse>> loadEntriesByJournalIds(List<Long> journalIds) {
+        if (journalIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(journalIds.size(), "?"));
+        Map<Long, List<LedgerEntryResponse>> grouped = new HashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT id, journal_id, wallet_id, account_code, direction,
+                       amount_vnd, balance_after_vnd, survey_id, created_at
+                FROM ledger_entries
+                WHERE journal_id IN (""" + placeholders + ") ORDER BY id ASC",
+                rs -> {
+                    long journalId = rs.getLong("journal_id");
+                    long walletIdVal = rs.getLong("wallet_id");
+                    Long walletId = rs.wasNull() ? null : walletIdVal;
+                    long balVal = rs.getLong("balance_after_vnd");
+                    Long balanceAfter = rs.wasNull() ? null : balVal;
+                    long surveyIdVal = rs.getLong("survey_id");
+                    Long surveyId = rs.wasNull() ? null : surveyIdVal;
+                    Timestamp createdAt = rs.getTimestamp("created_at");
+                    grouped.computeIfAbsent(journalId, k -> new ArrayList<>()).add(new LedgerEntryResponse(
+                            rs.getLong("id"),
+                            walletId,
+                            rs.getString("account_code"),
+                            rs.getString("direction"),
+                            rs.getLong("amount_vnd"),
+                            balanceAfter,
+                            surveyId,
+                            createdAt == null ? null : createdAt.toInstant()
+                    ));
+                },
+                journalIds.toArray()
+        );
+        return grouped;
+    }
+
+    private void ensureWalletRowExists(long userId) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO wallets (
+                    user_id, book_code, available_balance, pending_balance, total_earned,
+                    version, created_at, updated_at
+                )
+                VALUES (?, ?, 0, 0, 0, 0, clock_timestamp(), clock_timestamp())
+                ON CONFLICT (user_id) DO NOTHING
+                """,
+                userId,
+                BOOK_SIMULATED
+        );
+    }
+
+    private WalletRow loadWalletByUserId(long userId) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT id, user_id, book_code, available_balance, pending_balance, total_earned, version
+                FROM wallets
+                WHERE user_id = ?
+                """,
+                this::mapWalletRow,
+                userId
+        );
+    }
+
+    private WalletRow lockWalletByUserId(long userId) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT id, user_id, book_code, available_balance, pending_balance, total_earned, version
+                FROM wallets
+                WHERE user_id = ?
+                FOR UPDATE
+                """,
+                this::mapWalletRow,
+                userId
+        );
+    }
+
+    private WalletRow lockWalletById(long walletId) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT id, user_id, book_code, available_balance, pending_balance, total_earned, version
+                FROM wallets
+                WHERE id = ?
+                FOR UPDATE
+                """,
+                this::mapWalletRow,
+                walletId
+        );
+    }
+
+    private void acquireAdvisoryLock(String lockKey) {
+        jdbcTemplate.query(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                rs -> {
+                    rs.next();
+                    return null;
+                },
+                lockKey
+        );
+    }
+
+    private WalletRow mapWalletRow(ResultSet rs, int rowNum) throws SQLException {
+        return new WalletRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("book_code"),
+                rs.getLong("available_balance"),
+                rs.getLong("pending_balance"),
+                rs.getLong("total_earned"),
+                rs.getLong("version")
+        );
+    }
+
+    private JournalHeader mapJournalHeader(ResultSet rs, int rowNum) throws SQLException {
+        long revVal = rs.getLong("reverses_journal_id");
+        Long reversesId = rs.wasNull() ? null : revVal;
+        long revByVal = rs.getLong("reversed_by_journal_id");
+        Long reversedById = rs.wasNull() ? null : revByVal;
+        long actorVal = rs.getLong("actor_user_id");
+        Long actorId = rs.wasNull() ? null : actorVal;
+        Timestamp createdAt = rs.getTimestamp("created_at");
+        return new JournalHeader(
+                rs.getLong("id"),
+                rs.getString("book_code"),
+                rs.getString("currency_code"),
+                rs.getString("event_type"),
+                rs.getString("reference_code"),
+                rs.getString("idempotency_key"),
+                reversesId,
+                reversedById,
+                actorId,
+                rs.getString("actor_email"),
+                rs.getString("description"),
+                createdAt == null ? null : createdAt.toInstant()
+        );
+    }
+
+    private static LedgerJournalResponse toJournalResponse(JournalHeader header, List<LedgerEntryResponse> entries) {
+        long totalDebit = 0L;
+        for (LedgerEntryResponse entry : entries) {
+            if (DIRECTION_DEBIT.equals(entry.direction())) {
+                totalDebit = Math.addExact(totalDebit, entry.amountVnd());
+            }
+        }
+        return new LedgerJournalResponse(
+                header.id(),
+                header.bookCode(),
+                header.currencyCode(),
+                header.eventType(),
+                header.referenceCode(),
+                header.idempotencyKey(),
+                header.reversesJournalId(),
+                header.reversedByJournalId(),
+                header.actorUserId(),
+                header.actorEmail(),
+                header.description(),
+                totalDebit,
+                header.createdAt(),
+                entries
+        );
+    }
+
+    private String generateReferenceCode(String prefix) {
+        byte[] bytes = new byte[6];
+        secureRandom.nextBytes(bytes);
+        return prefix + "-" + HexFormat.of().withUpperCase().formatHex(bytes);
+    }
+
+    private String toJson(Map<String, Object> data) {
+        try {
+            return objectMapper.writeValueAsString(data);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Unable to serialize ledger audit metadata", ex);
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private static String requireReason(String reason) {
+        String trimmed = reason == null ? "" : reason.trim();
+        if (trimmed.length() < MIN_REASON_LENGTH || trimmed.length() > MAX_REASON_LENGTH) {
+            throw new BusinessException(
+                    "Lý do phải từ 3 đến 500 ký tự.",
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR"
+            );
+        }
+        return trimmed;
+    }
+
+    private static String requireIdempotencyKey(String key) {
+        String trimmed = key == null ? "" : key.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new BusinessException(
+                    "Khóa chống lặp (idempotencyKey) phải từ 1 đến 128 ký tự.",
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR"
+            );
+        }
+        return trimmed;
+    }
+
+    private static String maskBankInfo(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "***";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() <= 4) {
+            return "****";
+        }
+        return "***" + trimmed.substring(trimmed.length() - 4);
+    }
+
+    private static String truncate(String value, int maxLen) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen);
+    }
+
+    private record WalletRow(
+            long id,
+            long userId,
+            String bookCode,
+            long availableBalance,
+            long pendingBalance,
+            long totalEarned,
+            long version
+    ) {}
+
+    private record JournalHeader(
+            long id,
+            String bookCode,
+            String currencyCode,
+            String eventType,
+            String referenceCode,
+            String idempotencyKey,
+            Long reversesJournalId,
+            Long reversedByJournalId,
+            Long actorUserId,
+            String actorEmail,
+            String description,
+            Instant createdAt
+    ) {}
+
+    private static final class WalletDelta {
+        long availableDelta = 0L;
+        long pendingDelta = 0L;
+        long totalEarnedDelta = 0L;
+    }
+}

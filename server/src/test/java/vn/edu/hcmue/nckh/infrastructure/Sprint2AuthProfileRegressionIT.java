@@ -96,9 +96,7 @@ class Sprint2AuthProfileRegressionIT {
         jdbc.update("DELETE FROM otp_rate_limit_events");
         jdbc.update("DELETE FROM otps");
         jdbc.update("DELETE FROM research_groups");
-        jdbc.update("DELETE FROM surveys");
-        jdbc.update("DELETE FROM transactions");
-        jdbc.update("DELETE FROM wallets");
+        jdbc.execute("TRUNCATE TABLE ledger_entries, ledger_journals, wallet_holds, transactions, submissions, surveys, wallets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM users WHERE email LIKE '%@example.invalid'");
     }
 

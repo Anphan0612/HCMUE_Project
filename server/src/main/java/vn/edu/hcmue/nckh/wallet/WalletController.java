@@ -2,19 +2,24 @@ package vn.edu.hcmue.nckh.wallet;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
+import vn.edu.hcmue.nckh.common.exception.BusinessException;
 import vn.edu.hcmue.nckh.user.User;
-import vn.edu.hcmue.nckh.wallet.dto.WalletResponse;
-
-import java.util.List;
+import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
 
 @RestController
 @RequestMapping("/api/wallet")
-@Tag(name = "Wallet", description = "Quản lý ví tiền, nạp tiền ngân sách khảo sát, tạm giữ (Escrow) và rút thưởng")
+@Tag(name = "Wallet", description = "Xem ví mô phỏng, khoản tạm giữ và lịch sử giao dịch (chỉ trả DTO)")
 public class WalletController {
 
     private final WalletService walletService;
@@ -23,44 +28,43 @@ public class WalletController {
         this.walletService = walletService;
     }
 
+    @GetMapping("/me")
+    @Operation(summary = "Lấy thông tin ví hiện tại và lịch sử giao dịch mô phỏng")
+    public ResponseEntity<ApiResponse<WalletSummaryResponse>> getMyWallet(
+            @AuthenticationPrincipal User currentUser
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        return ResponseEntity.ok(ApiResponse.ok(walletService.getWalletSummary(principal.getId())));
+    }
+
     @GetMapping("/{userId}")
-    @Operation(summary = "Lấy thông tin ví và lịch sử giao dịch sổ cái")
-    public ResponseEntity<ApiResponse<WalletResponse>> getWallet(
+    @Operation(summary = "Lấy thông tin ví và lịch sử giao dịch sổ cái (chính chủ)")
+    public ResponseEntity<ApiResponse<WalletSummaryResponse>> getWallet(
             @PathVariable Long userId,
             @AuthenticationPrincipal User currentUser
     ) {
         PrincipalAssertions.requireSameUser(currentUser, userId);
-        Wallet wallet = walletService.getOrCreateWallet(currentUser.getId());
-        List<Transaction> transactions = walletService.getTransactions(wallet.getId());
-
-        WalletResponse res = new WalletResponse(
-                wallet.getId(),
-                wallet.getUserId(),
-                wallet.getAvailableBalance(),
-                wallet.getPendingBalance(),
-                wallet.getTotalEarned(),
-                transactions
-        );
-        return ResponseEntity.ok(ApiResponse.ok(res));
+        return ResponseEntity.ok(ApiResponse.ok(walletService.getWalletSummary(currentUser.getId())));
     }
 
     @PostMapping("/{userId}/topup")
-    @Operation(summary = "Nạp tiền vào ví người đăng khảo sát (Mô phỏng Webhook PayOS/VietQR)")
-    public ResponseEntity<ApiResponse<Wallet>> topup(
+    @Operation(summary = "Tự nạp tiền đã bị vô hiệu hóa; số dư thử nghiệm chỉ cấp qua công cụ Admin có audit (S3-02)")
+    public ResponseEntity<ApiResponse<Void>> topup(
             @PathVariable Long userId,
-            @RequestParam Long amount,
-            @RequestParam(required = false) String referenceCode,
-            @RequestParam(required = false) String description,
+            @RequestParam(required = false) Long amount,
             @AuthenticationPrincipal User currentUser
     ) {
         PrincipalAssertions.requireSameUser(currentUser, userId);
-        Wallet wallet = walletService.topup(currentUser.getId(), amount, referenceCode, description);
-        return ResponseEntity.ok(ApiResponse.ok(wallet, "Nạp tiền thành công"));
+        throw new BusinessException(
+                "Tự nạp tiền không được hỗ trợ ở chế độ mô phỏng. Vui lòng dùng công cụ cấp số dư thử nghiệm của quản trị viên có ghi nhận audit.",
+                HttpStatus.FORBIDDEN,
+                "SELF_TOPUP_DISABLED"
+        );
     }
 
     @PostMapping("/{userId}/withdraw")
-    @Operation(summary = "Yêu cầu rút tiền thưởng (Tối thiểu 30.000 VNĐ, trả theo lô thứ Sáu)")
-    public ResponseEntity<ApiResponse<String>> withdraw(
+    @Operation(summary = "Yêu cầu rút tiền thưởng mô phỏng (Tối thiểu 30.000 VNĐ, trả theo lô thứ Sáu)")
+    public ResponseEntity<ApiResponse<WalletSummaryResponse>> withdraw(
             @PathVariable Long userId,
             @RequestParam Long amount,
             @RequestParam String bankInfo,
@@ -68,6 +72,7 @@ public class WalletController {
     ) {
         PrincipalAssertions.requireSameUser(currentUser, userId);
         walletService.requestWithdrawal(currentUser.getId(), amount, bankInfo);
-        return ResponseEntity.ok(ApiResponse.ok("Yêu cầu rút " + amount + "đ đã được ghi nhận vào hàng đợi chi trả đợt thứ Sáu.", "WITHDRAWAL_REQUESTED"));
+        WalletSummaryResponse summary = walletService.getWalletSummary(currentUser.getId());
+        return ResponseEntity.ok(ApiResponse.ok(summary, "Yêu cầu rút thưởng mô phỏng đã được ghi nhận."));
     }
 }

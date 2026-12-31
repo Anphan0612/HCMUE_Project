@@ -11,24 +11,25 @@ public class Transaction {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long walletId;
 
-    @Column(nullable = false)
-    private String type; // TOPUP, HOLD_BUDGET, REWARD, WITHDRAWAL, REFUND
+    @Column(nullable = false, updatable = false)
+    private String type; // TEST_CREDIT, TOPUP, HOLD_BUDGET, REWARD, WITHDRAWAL, REFUND, COMPENSATING_REVERSAL
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long amount;
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long balanceAfter;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, updatable = false)
     private String referenceCode;
 
+    @Column(updatable = false)
     private String description;
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private String status = "COMPLETED";
 
     @Column(nullable = false, updatable = false)

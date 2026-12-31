@@ -11,8 +11,11 @@ public class Wallet {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, updatable = false)
     private Long userId;
+
+    @Column(name = "book_code", nullable = false, length = 16, updatable = false)
+    private String bookCode = "SIMULATED";
 
     @Column(nullable = false)
     private Long availableBalance = 0L;
@@ -47,6 +50,8 @@ public class Wallet {
     public void setId(Long id) { this.id = id; }
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
+    public String getBookCode() { return bookCode; }
+    public void setBookCode(String bookCode) { this.bookCode = bookCode; }
     public Long getAvailableBalance() { return availableBalance; }
     public void setAvailableBalance(Long availableBalance) { this.availableBalance = availableBalance; }
     public Long getPendingBalance() { return pendingBalance; }
