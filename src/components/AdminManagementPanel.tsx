@@ -1,16 +1,20 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, History, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Unlock, Users, X } from 'lucide-react';
+import { AlertCircle, History, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Unlock, Users, Wallet, X } from 'lucide-react';
 import { AuthApiError, AuthSessionUser } from '../services/auth/authApi';
 import {
   AdminUserSummary,
   AuditLogEntry,
+  LedgerJournalItem,
   PricingConfigData,
   fetchAdminAuditLogs,
+  fetchAdminLedgerJournals,
   fetchAdminPricing,
   fetchAdminPricingHistory,
   fetchAdminUsers,
+  grantAdminTestCredit,
   lockUserAccount,
   regenerateAdminRecoveryCodes,
+  reverseAdminLedgerJournal,
   unlockUserAccount,
   updateAdminPricing,
 } from '../services/admin/adminApi';
@@ -22,11 +26,19 @@ interface AdminManagementPanelProps {
   onMfaOrSessionLost: (reason: 'session-expired' | 'mfa-required') => void;
 }
 
-type Tab = 'users' | 'pricing' | 'audit' | 'recovery';
+type Tab = 'users' | 'pricing' | 'ledger' | 'audit' | 'recovery';
 
 const BPS_DENOMINATOR = BigInt(10000);
 const HALF_BPS = BigInt(5000);
 const MAX_TIER_PRICE_VND = BigInt(10000000);
+const MAX_TEST_CREDIT_VND = BigInt(100000000);
+
+function generateIdempotencyKey(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+}
 
 function parseNonNegativeInt(raw: string): bigint | null {
   const trimmed = raw.trim();
@@ -72,10 +84,24 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const priceMHintId = useId();
   const priceLHintId = useId();
   const rewardBpsHintId = useId();
+  const creditUserInputId = useId();
+  const creditAmountInputId = useId();
+  const creditReasonInputId = useId();
+  const creditKeyInputId = useId();
   const pricingReqSeqRef = useRef(0);
+  const ledgerReqSeqRef = useRef(0);
   const [tab, setTab] = useState<Tab>('users');
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [ledgerJournals, setLedgerJournals] = useState<LedgerJournalItem[]>([]);
+  const [ledgerPage, setLedgerPage] = useState(0);
+  const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
+  const [creditTargetUserId, setCreditTargetUserId] = useState('');
+  const [creditAmountInput, setCreditAmountInput] = useState('100000');
+  const [creditReason, setCreditReason] = useState('');
+  const [creditIdempotencyKey, setCreditIdempotencyKey] = useState(() => generateIdempotencyKey('sim-credit'));
+  const [reverseReasonByJournal, setReverseReasonByJournal] = useState<Record<number, string>>({});
+  const [reverseKeyByJournal, setReverseKeyByJournal] = useState<Record<number, string>>({});
   const [activePricing, setActivePricing] = useState<PricingConfigData | null>(null);
   const [pricingHistory, setPricingHistory] = useState<PricingConfigData[]>([]);
   const [pricingPage, setPricingPage] = useState(0);
@@ -93,28 +119,36 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const resetTransientState = useCallback(() => {
+    pricingReqSeqRef.current += 1;
+    ledgerReqSeqRef.current += 1;
+    setLoading(false);
+    setNewRecoveryCodes([]);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setPricingReason('');
+    setCreditReason('');
+    setReverseReasonByJournal({});
+    setReverseKeyByJournal({});
+  }, []);
+
+  const handleClose = useCallback(() => {
+    resetTransientState();
+    onClose();
+  }, [onClose, resetTransientState]);
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (isOpen && !dialog.open) {
       dialog.showModal();
-    } else if (!isOpen && dialog.open) {
-      dialog.close();
+    } else if (!isOpen) {
+      if (dialog.open) {
+        dialog.close();
+      }
+      resetTransientState();
     }
-  }, [isOpen]);
-
-  const resetTransientState = useCallback(() => {
-    setNewRecoveryCodes([]);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    setPricingReason('');
-  }, []);
-
-  const handleClose = useCallback(() => {
-    pricingReqSeqRef.current += 1;
-    resetTransientState();
-    onClose();
-  }, [onClose, resetTransientState]);
+  }, [isOpen, resetTransientState]);
 
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
@@ -129,8 +163,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
           onMfaOrSessionLost('mfa-required');
           return;
         }
+        setStatusMessage(null);
         setErrorMessage(err.message);
       } else {
+        setStatusMessage(null);
         setErrorMessage(fallback);
       }
     },
@@ -138,6 +174,9 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   );
 
   const handleTabChange = (nextTab: Tab) => {
+    pricingReqSeqRef.current += 1;
+    ledgerReqSeqRef.current += 1;
+    setLoading(false);
     setNewRecoveryCodes([]);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -218,16 +257,155 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     }
   }, [handleApiError]);
 
+  const loadLedgerJournals = useCallback(async (page = 0) => {
+    const seq = ++ledgerReqSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const result = await fetchAdminLedgerJournals({ page, size: 10 });
+      if (seq !== ledgerReqSeqRef.current) return;
+      setLedgerJournals(result.items);
+      setLedgerPage(result.page);
+      setLedgerTotalPages(Math.max(1, result.totalPages));
+    } catch (err) {
+      if (seq !== ledgerReqSeqRef.current) return;
+      handleApiError(err, 'Không thể tải nhật ký sổ cái bất biến.');
+    } finally {
+      if (seq === ledgerReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [handleApiError]);
+
   useEffect(() => {
     if (!isOpen || sessionUser?.role !== 'ADMIN' || !sessionUser.mfaVerified) return;
     if (tab === 'users') {
       loadUsers();
     } else if (tab === 'pricing') {
       loadPricing(0);
+    } else if (tab === 'ledger') {
+      loadLedgerJournals(0);
     } else if (tab === 'audit') {
       loadAuditLogs();
     }
-  }, [isOpen, tab, sessionUser?.role, sessionUser?.mfaVerified, loadUsers, loadPricing, loadAuditLogs]);
+  }, [isOpen, tab, sessionUser?.role, sessionUser?.mfaVerified, loadUsers, loadPricing, loadLedgerJournals, loadAuditLogs]);
+
+  const handleGrantTestCredit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedUserId = parseNonNegativeInt(creditTargetUserId);
+    const parsedAmount = parseNonNegativeInt(creditAmountInput);
+    const trimmedReason = creditReason.trim();
+    const trimmedKey = creditIdempotencyKey.trim();
+
+    if (parsedUserId === null || parsedUserId < BigInt(1) || parsedUserId > BigInt(Number.MAX_SAFE_INTEGER)) {
+      setErrorMessage('Mã người dùng (userId) phải là số nguyên dương hợp lệ.');
+      return;
+    }
+    if (parsedAmount === null || parsedAmount < BigInt(1) || parsedAmount > MAX_TEST_CREDIT_VND) {
+      setErrorMessage('Số tiền cấp thử nghiệm phải từ 1đ đến 100.000.000đ.');
+      return;
+    }
+    if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+      setErrorMessage('Lý do cấp số dư phải từ 3 đến 500 ký tự.');
+      return;
+    }
+    if (trimmedKey.length < 1 || trimmedKey.length > 128) {
+      setErrorMessage('Khóa chống lặp (idempotencyKey) phải từ 1 đến 128 ký tự.');
+      return;
+    }
+
+    const seq = ++ledgerReqSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await grantAdminTestCredit({
+        targetUserId: Number(parsedUserId),
+        amountVnd: Number(parsedAmount),
+        reason: trimmedReason,
+        idempotencyKey: trimmedKey,
+      });
+      if (seq !== ledgerReqSeqRef.current) return;
+      setCreditReason('');
+      setCreditIdempotencyKey(generateIdempotencyKey('sim-credit'));
+      setStatusMessage(`${result.message} Mã tham chiếu: ${result.data.referenceCode}.`);
+      try {
+        const refreshed = await fetchAdminLedgerJournals({ page: 0, size: 10 });
+        if (seq !== ledgerReqSeqRef.current) return;
+        setLedgerJournals(refreshed.items);
+        setLedgerPage(refreshed.page);
+        setLedgerTotalPages(Math.max(1, refreshed.totalPages));
+      } catch (refreshErr) {
+        if (seq !== ledgerReqSeqRef.current) return;
+        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
+        } else {
+          setStatusMessage(`Đã cấp số dư (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
+        }
+      }
+    } catch (err) {
+      if (seq !== ledgerReqSeqRef.current) return;
+      handleApiError(err, 'Không thể cấp số dư thử nghiệm.');
+    } finally {
+      if (seq === ledgerReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleReverseJournal = async (journal: LedgerJournalItem) => {
+    const reason = (reverseReasonByJournal[journal.id] || '').trim();
+    if (reason.length < 3 || reason.length > 500) {
+      setErrorMessage('Vui lòng nhập lý do tạo bút toán bù từ 3 đến 500 ký tự.');
+      return;
+    }
+
+    const existingKey = reverseKeyByJournal[journal.id];
+    const idempotencyKey = existingKey || generateIdempotencyKey(`rev-${journal.id}`);
+    if (!existingKey) {
+      setReverseKeyByJournal((prev) => ({ ...prev, [journal.id]: idempotencyKey }));
+    }
+
+    const seq = ++ledgerReqSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await reverseAdminLedgerJournal(journal.id, {
+        reason,
+        idempotencyKey,
+      });
+      if (seq !== ledgerReqSeqRef.current) return;
+      setReverseReasonByJournal((prev) => ({ ...prev, [journal.id]: '' }));
+      setReverseKeyByJournal((prev) => {
+        const next = { ...prev };
+        delete next[journal.id];
+        return next;
+      });
+      setStatusMessage(`${result.message} Mã bút toán bù: ${result.data.referenceCode}.`);
+      try {
+        const refreshed = await fetchAdminLedgerJournals({ page: ledgerPage, size: 10 });
+        if (seq !== ledgerReqSeqRef.current) return;
+        setLedgerJournals(refreshed.items);
+        setLedgerPage(refreshed.page);
+        setLedgerTotalPages(Math.max(1, refreshed.totalPages));
+      } catch (refreshErr) {
+        if (seq !== ledgerReqSeqRef.current) return;
+        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
+        } else {
+          setStatusMessage(`Đã tạo bút toán bù (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
+        }
+      }
+    } catch (err) {
+      if (seq !== ledgerReqSeqRef.current) return;
+      handleApiError(err, 'Không thể tạo bút toán bù.');
+    } finally {
+      if (seq === ledgerReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
 
   const handleSavePricing = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -400,6 +578,18 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         >
           <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
           Bảng giá
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'ledger'}
+          onClick={() => handleTabChange('ledger')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+            tab === 'ledger' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          <Wallet className="w-3.5 h-3.5" aria-hidden="true" />
+          Ví test &amp; Sổ cái
         </button>
         <button
           type="button"
@@ -763,6 +953,216 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
             </div>
           );
         })()}
+
+        {tab === 'ledger' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
+              <p className="font-bold">
+                MÔ PHỎNG (SIMULATED) — KHÔNG QUY ĐỔI TIỀN THẬT (Gate B đang đóng)
+              </p>
+              <p>
+                Mọi bút toán trong sổ cái đều bất biến (chặn UPDATE/DELETE ở PostgreSQL). Điều chỉnh sai sót chỉ thực hiện bằng bút toán bù đảo chiều (COMPENSATING_REVERSAL) và có ghi nhận audit log.
+              </p>
+            </div>
+
+            <form onSubmit={handleGrantTestCredit} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
+              <h3 className="font-bold text-slate-900">Cấp số dư thử nghiệm (chỉ chế độ SIMULATED)</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor={creditUserInputId} className="block font-semibold text-slate-700 mb-1">
+                    User ID nhận số dư
+                  </label>
+                  <input
+                    id={creditUserInputId}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={12}
+                    required
+                    placeholder="VD: 2"
+                    value={creditTargetUserId}
+                    onChange={(e) => setCreditTargetUserId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={creditAmountInputId} className="block font-semibold text-slate-700 mb-1">
+                    Số tiền VND (1–100.000.000đ)
+                  </label>
+                  <input
+                    id={creditAmountInputId}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={12}
+                    required
+                    value={creditAmountInput}
+                    onChange={(e) => setCreditAmountInput(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={creditKeyInputId} className="block font-semibold text-slate-700 mb-1">
+                    Idempotency key
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id={creditKeyInputId}
+                      type="text"
+                      maxLength={128}
+                      required
+                      value={creditIdempotencyKey}
+                      onChange={(e) => setCreditIdempotencyKey(e.target.value)}
+                      className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCreditIdempotencyKey(generateIdempotencyKey('sim-credit'))}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                    >
+                      Mới
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+                <div className="flex-1">
+                  <label htmlFor={creditReasonInputId} className="block font-semibold text-slate-700 mb-1">
+                    Lý do cấp số dư (bắt buộc, lưu audit log &amp; hiển thị trong lịch sử ví người nhận)
+                  </label>
+                  <input
+                    id={creditReasonInputId}
+                    type="text"
+                    maxLength={500}
+                    required
+                    placeholder="VD: Cấp ngân sách kiểm thử khảo sát nhóm NCKH"
+                    value={creditReason}
+                    onChange={(e) => setCreditReason(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="rounded-lg bg-indigo-950 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-900 disabled:opacity-60 shrink-0"
+                >
+                  Cấp số dư test
+                </button>
+              </div>
+            </form>
+
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50 text-left text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-semibold">Mã tham chiếu / Sự kiện</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Số tiền</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Bút toán Nợ / Có</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Thời gian / Actor</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Bút toán bù</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {ledgerJournals.map((j) => {
+                    const reversible = j.reversesJournalId === null && j.reversedByJournalId === null;
+                    return (
+                      <tr key={j.id}>
+                        <td className="px-3 py-2 align-top">
+                          <div className="font-mono font-semibold text-slate-900">{j.referenceCode}</div>
+                          <div className="text-[11px] font-semibold text-indigo-900">{j.eventType} ({j.bookCode})</div>
+                          {j.description && <div className="text-[11px] text-slate-600 max-w-xs">{j.description}</div>}
+                        </td>
+                        <td className="px-3 py-2 align-top font-mono font-semibold tabular-nums whitespace-nowrap">
+                          {formatVnd(j.totalAmountVnd)}
+                        </td>
+                        <td className="px-3 py-2 align-top font-mono text-[11px] space-y-0.5">
+                          {j.entries.map((entry) => (
+                            <div key={entry.id} className="whitespace-nowrap">
+                              <span className={entry.direction === 'DEBIT' ? 'text-rose-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                                {entry.direction === 'DEBIT' ? 'Dr' : 'Cr'}
+                              </span>{' '}
+                              {entry.accountCode}: {formatVnd(entry.amountVnd)}
+                            </div>
+                          ))}
+                        </td>
+                        <td className="px-3 py-2 align-top text-slate-500 whitespace-nowrap">
+                          <div>{j.actorEmail || (j.actorUserId ? `User #${j.actorUserId}` : '-')}</div>
+                          <div className="text-[11px]">
+                            {j.createdAt ? new Date(j.createdAt).toLocaleString('vi-VN') : '-'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          {j.reversesJournalId !== null ? (
+                            <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                              Đảo #{j.reversesJournalId}
+                            </span>
+                          ) : j.reversedByJournalId !== null ? (
+                            <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                              Đã bù #{j.reversedByJournalId}
+                            </span>
+                          ) : reversible ? (
+                            <div className="flex flex-col gap-1.5 min-w-36">
+                              <input
+                                type="text"
+                                maxLength={500}
+                                aria-label={`Lý do bút toán bù cho ${j.referenceCode}`}
+                                placeholder="Lý do đảo (≥3 ký tự)"
+                                value={reverseReasonByJournal[j.id] || ''}
+                                onChange={(e) =>
+                                  setReverseReasonByJournal((prev) => ({ ...prev, [j.id]: e.target.value }))
+                                }
+                                className="rounded border border-slate-300 px-2 py-1 text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => handleReverseJournal(j)}
+                                className="rounded bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+                              >
+                                Tạo bút toán bù
+                              </button>
+                            </div>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {ledgerJournals.length === 0 && !loading && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                        Chưa có bút toán sổ cái nào.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {ledgerTotalPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  Trang {ledgerPage + 1} / {ledgerTotalPages}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={loading || ledgerPage <= 0}
+                    onClick={() => loadLedgerJournals(ledgerPage - 1)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Trước
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading || ledgerPage + 1 >= ledgerTotalPages}
+                    onClick={() => loadLedgerJournals(ledgerPage + 1)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Sau
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === 'audit' && (
           <div className="overflow-x-auto rounded-lg border border-slate-200">

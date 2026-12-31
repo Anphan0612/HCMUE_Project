@@ -35,6 +35,9 @@ app:
     cookie-secure: ${APP_AUTH_COOKIE_SECURE:true}
   mfa:
     require-dedicated-keys: ${APP_MFA_REQUIRE_DEDICATED_KEYS:true}
+  wallet:
+    release-mode: ${APP_WALLET_RELEASE_MODE:SIMULATED}
+    test-credit-enabled: ${APP_WALLET_TEST_CREDIT_ENABLED:false}
 
 logging:
   level:

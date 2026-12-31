@@ -1,5 +1,7 @@
 services:
   server:
+    environment:
+      APP_WALLET_TEST_CREDIT_ENABLED: ${APP_WALLET_TEST_CREDIT_ENABLED:-true}
     ports:
       - "127.0.0.1:${DEV_SERVER_PORT:-8080}:8080"
   web:

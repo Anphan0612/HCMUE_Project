@@ -96,6 +96,46 @@ export interface UpdatePricingConfigPayload {
   reason: string;
 }
 
+export interface LedgerEntryItem {
+  id: number;
+  walletId: number | null;
+  accountCode: string;
+  direction: 'DEBIT' | 'CREDIT';
+  amountVnd: number;
+  balanceAfterVnd: number | null;
+  surveyId: number | null;
+  createdAt: string | null;
+}
+
+export interface LedgerJournalItem {
+  id: number;
+  bookCode: string;
+  currencyCode: string;
+  eventType: string;
+  referenceCode: string;
+  idempotencyKey: string | null;
+  reversesJournalId: number | null;
+  reversedByJournalId: number | null;
+  actorUserId: number | null;
+  actorEmail: string | null;
+  description: string | null;
+  totalAmountVnd: number;
+  createdAt: string | null;
+  entries: LedgerEntryItem[];
+}
+
+export interface AdminTestCreditPayload {
+  targetUserId: number;
+  amountVnd: number;
+  reason: string;
+  idempotencyKey: string;
+}
+
+export interface ReverseJournalPayload {
+  reason: string;
+  idempotencyKey: string;
+}
+
 export async function adminPasswordLogin(email: string, password: string): Promise<{
   data: AuthSessionUser;
   message: string;
@@ -232,4 +272,49 @@ export async function fetchAdminPricingHistory(params: {
   });
   const envelope = await parseJsonEnvelope<PagedResult<PricingConfigData>>(response);
   return envelope.data as PagedResult<PricingConfigData>;
+}
+
+export async function grantAdminTestCredit(
+  payload: AdminTestCreditPayload
+): Promise<{ data: LedgerJournalItem; message: string }> {
+  const envelope = await requestWithCsrf<LedgerJournalItem>(
+    'POST',
+    '/api/admin/wallet/test-credit',
+    payload
+  );
+  return { data: envelope.data as LedgerJournalItem, message: envelope.message };
+}
+
+export async function fetchAdminLedgerJournals(params: {
+  page?: number;
+  size?: number;
+  userId?: number;
+  eventType?: string;
+  referenceCode?: string;
+} = {}): Promise<PagedResult<LedgerJournalItem>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 15));
+  if (params.userId !== undefined) query.set('userId', String(params.userId));
+  if (params.eventType?.trim()) query.set('eventType', params.eventType.trim());
+  if (params.referenceCode?.trim()) query.set('referenceCode', params.referenceCode.trim());
+
+  const response = await fetch(`/api/admin/ledger/journals?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<LedgerJournalItem>>(response);
+  return envelope.data as PagedResult<LedgerJournalItem>;
+}
+
+export async function reverseAdminLedgerJournal(
+  journalId: number,
+  payload: ReverseJournalPayload
+): Promise<{ data: LedgerJournalItem; message: string }> {
+  const envelope = await requestWithCsrf<LedgerJournalItem>(
+    'POST',
+    `/api/admin/ledger/journals/${journalId}/reverse`,
+    payload
+  );
+  return { data: envelope.data as LedgerJournalItem, message: envelope.message };
 }
