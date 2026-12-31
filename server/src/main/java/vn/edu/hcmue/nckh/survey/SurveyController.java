@@ -91,9 +91,10 @@ public class SurveyController {
             @AuthenticationPrincipal User currentUser,
             HttpServletRequest httpRequest
     ) {
-        User principal = creatorId != null
-                ? PrincipalAssertions.requireSameUser(currentUser, creatorId)
-                : PrincipalAssertions.requireAuthenticated(currentUser);
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        if (creatorId != null) {
+            PrincipalAssertions.requireSameUser(principal, creatorId);
+        }
         Survey survey = surveyService.createSurvey(
                 principal.getId(),
                 request,
