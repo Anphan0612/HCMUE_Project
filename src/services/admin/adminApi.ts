@@ -136,6 +136,63 @@ export interface ReverseJournalPayload {
   idempotencyKey: string;
 }
 
+export interface AdminSurveyModerationItem {
+  id: number;
+  creatorId: number;
+  creatorEmail: string;
+  creatorFullName: string;
+  creatorAvailableBalanceVnd: number;
+  researchGroupId: number | null;
+  title: string;
+  description: string | null;
+  researchPurpose: string | null;
+  consentText: string | null;
+  externalFormUrl: string;
+  externalFormHost: string | null;
+  knownFormProvider: boolean;
+  punycodeHost: boolean;
+  durationMinutes: number;
+  targetResponses: number;
+  pricePerResponse: number;
+  rewardPerResponse: number;
+  platformFeePerResponse: number;
+  totalBudget: number;
+  pricingTier: string | null;
+  pricingConfigVersion: number | null;
+  rewardRateBpsSnapshot: number | null;
+  status: string;
+  targetFaculty: string | null;
+  targetMajor: string | null;
+  targetAcademicYear: number | null;
+  targetBatch: number | null;
+  deadlineAt: string | null;
+  submittedAt: string | null;
+  quoteConfirmedAt: string | null;
+  quoteConfirmedBudgetVnd: number | null;
+  approvedAt: string | null;
+  approvedBy: number | null;
+  approvedByEmail: string | null;
+  approvalNote: string | null;
+  approvalHoldId: number | null;
+  approvalJournalId: number | null;
+  rejectedAt: string | null;
+  rejectedBy: number | null;
+  rejectedByEmail: string | null;
+  rejectionReason: string | null;
+  releaseMode: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ApproveSurveyPayload {
+  idempotencyKey: string;
+  note?: string;
+}
+
+export interface RejectSurveyPayload {
+  reason: string;
+}
+
 export async function adminPasswordLogin(email: string, password: string): Promise<{
   data: AuthSessionUser;
   message: string;
@@ -317,4 +374,48 @@ export async function reverseAdminLedgerJournal(
     payload
   );
   return { data: envelope.data as LedgerJournalItem, message: envelope.message };
+}
+
+export async function fetchAdminSurveys(params: {
+  page?: number;
+  size?: number;
+  status?: string;
+  search?: string;
+} = {}): Promise<PagedResult<AdminSurveyModerationItem>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 15));
+  if (params.status?.trim()) query.set('status', params.status.trim());
+  if (params.search?.trim()) query.set('search', params.search.trim());
+
+  const response = await fetch(`/api/admin/surveys?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<AdminSurveyModerationItem>>(response);
+  return envelope.data as PagedResult<AdminSurveyModerationItem>;
+}
+
+export async function approveAdminSurvey(
+  surveyId: number,
+  payload: ApproveSurveyPayload
+): Promise<{ data: AdminSurveyModerationItem; message: string }> {
+  const envelope = await requestWithCsrf<AdminSurveyModerationItem>(
+    'POST',
+    `/api/admin/surveys/${surveyId}/approve`,
+    payload
+  );
+  return { data: envelope.data as AdminSurveyModerationItem, message: envelope.message };
+}
+
+export async function rejectAdminSurvey(
+  surveyId: number,
+  payload: RejectSurveyPayload
+): Promise<{ data: AdminSurveyModerationItem; message: string }> {
+  const envelope = await requestWithCsrf<AdminSurveyModerationItem>(
+    'POST',
+    `/api/admin/surveys/${surveyId}/reject`,
+    payload
+  );
+  return { data: envelope.data as AdminSurveyModerationItem, message: envelope.message };
 }

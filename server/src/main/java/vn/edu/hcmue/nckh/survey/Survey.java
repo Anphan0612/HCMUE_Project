@@ -98,6 +98,33 @@ public class Survey {
     @Column(name = "cancelled_at")
     private Instant cancelledAt;
 
+    @Column(name = "approved_at")
+    private Instant approvedAt;
+
+    @Column(name = "approved_by")
+    private Long approvedBy;
+
+    @Column(name = "approval_note", length = 500)
+    private String approvalNote;
+
+    @Column(name = "approval_idempotency_key", length = 128)
+    private String approvalIdempotencyKey;
+
+    @Column(name = "approval_hold_id")
+    private Long approvalHoldId;
+
+    @Column(name = "approval_journal_id")
+    private Long approvalJournalId;
+
+    @Column(name = "rejected_at")
+    private Instant rejectedAt;
+
+    @Column(name = "rejected_by")
+    private Long rejectedBy;
+
+    @Column(name = "rejection_reason", length = 500)
+    private String rejectionReason;
+
     @JsonIgnore
     private String secretCompletionCode;
 
@@ -169,6 +196,24 @@ public class Survey {
     public void setQuoteConfirmedBudgetVnd(Long quoteConfirmedBudgetVnd) { this.quoteConfirmedBudgetVnd = quoteConfirmedBudgetVnd; }
     public Instant getCancelledAt() { return cancelledAt; }
     public void setCancelledAt(Instant cancelledAt) { this.cancelledAt = cancelledAt; }
+    public Instant getApprovedAt() { return approvedAt; }
+    public void setApprovedAt(Instant approvedAt) { this.approvedAt = approvedAt; }
+    public Long getApprovedBy() { return approvedBy; }
+    public void setApprovedBy(Long approvedBy) { this.approvedBy = approvedBy; }
+    public String getApprovalNote() { return approvalNote; }
+    public void setApprovalNote(String approvalNote) { this.approvalNote = approvalNote; }
+    public String getApprovalIdempotencyKey() { return approvalIdempotencyKey; }
+    public void setApprovalIdempotencyKey(String approvalIdempotencyKey) { this.approvalIdempotencyKey = approvalIdempotencyKey; }
+    public Long getApprovalHoldId() { return approvalHoldId; }
+    public void setApprovalHoldId(Long approvalHoldId) { this.approvalHoldId = approvalHoldId; }
+    public Long getApprovalJournalId() { return approvalJournalId; }
+    public void setApprovalJournalId(Long approvalJournalId) { this.approvalJournalId = approvalJournalId; }
+    public Instant getRejectedAt() { return rejectedAt; }
+    public void setRejectedAt(Instant rejectedAt) { this.rejectedAt = rejectedAt; }
+    public Long getRejectedBy() { return rejectedBy; }
+    public void setRejectedBy(Long rejectedBy) { this.rejectedBy = rejectedBy; }
+    public String getRejectionReason() { return rejectionReason; }
+    public void setRejectionReason(String rejectionReason) { this.rejectionReason = rejectionReason; }
     public String getSecretCompletionCode() { return secretCompletionCode; }
     public void setSecretCompletionCode(String secretCompletionCode) { this.secretCompletionCode = secretCompletionCode; }
     public Instant getCreatedAt() { return createdAt; }

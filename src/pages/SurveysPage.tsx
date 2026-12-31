@@ -102,12 +102,15 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   };
 
   const fillDialogRef = useRef<HTMLDialogElement>(null);
+  const mySurveysReqSeqRef = useRef(0);
   const fillTitleId = useId();
 
   const handleSessionExpired = useCallback(() => {
     const wasAdmin = sessionUser?.role === 'ADMIN';
     setActiveSurveyToFill(null);
     setMySurveys([]);
+    setMySurveysNotice(null);
+    setMySurveysError(null);
     setDraftModalSurvey(null);
     setShowCreateModal(false);
     if (onSessionExpired) {
@@ -122,6 +125,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   }, [sessionUser, onSessionExpired, onRequireAdminMfa, onRequireLogin, setShowCreateModal]);
 
   const loadMySurveys = useCallback(async () => {
+    const seq = ++mySurveysReqSeqRef.current;
     if (!isAuthenticated) {
       setMySurveys([]);
       setMySurveysError(null);
@@ -131,15 +135,19 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     setMySurveysError(null);
     try {
       const list = await fetchMySurveys();
+      if (seq !== mySurveysReqSeqRef.current) return;
       setMySurveys(list);
     } catch (err) {
-      if (err instanceof AuthApiError && err.status === 401) {
+      if (seq !== mySurveysReqSeqRef.current) return;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         handleSessionExpired();
         return;
       }
       setMySurveysError(err instanceof Error ? err.message : 'Không thể tải danh sách khảo sát của bạn.');
     } finally {
-      setMySurveysLoading(false);
+      if (seq === mySurveysReqSeqRef.current) {
+        setMySurveysLoading(false);
+      }
     }
   }, [isAuthenticated, handleSessionExpired]);
 
@@ -152,6 +160,8 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     if (!isAuthenticated) {
       setActiveSurveyToFill(null);
       setMySurveys([]);
+      setMySurveysNotice(null);
+      setMySurveysError(null);
       setDraftModalSurvey(null);
       if (showCreateModal) {
         setShowCreateModal(false);
@@ -364,7 +374,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Khảo sát của tôi (Bản nháp &amp; Chờ duyệt)
+                Khảo sát của tôi
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
                 Chỉ chủ sở hữu được chỉnh sửa bản nháp. Khảo sát mới không tự công khai và chưa tạm giữ tiền cho tới khi quản trị viên duyệt (S3-04).
@@ -452,6 +462,16 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                           <ExternalLink className="w-3 h-3" aria-hidden="true" />
                         </a>
                       </div>
+                      {item.status === 'ACTIVE' && item.approvalHoldId != null && (
+                        <p className="text-[11px] font-medium text-emerald-800">
+                          Đã được duyệt và tạm giữ ngân sách (Hold #{item.approvalHoldId}).
+                        </p>
+                      )}
+                      {item.status === 'REJECTED' && item.rejectionReason && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-900">
+                          <strong>Lý do từ chối:</strong> {item.rejectionReason}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">

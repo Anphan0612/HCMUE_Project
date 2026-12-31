@@ -39,6 +39,10 @@ export interface BackendSurvey {
   submittedAt: string | null;
   quoteConfirmedAt: string | null;
   quoteConfirmedBudgetVnd: number | null;
+  approvedAt: string | null;
+  approvalHoldId: number | null;
+  rejectedAt: string | null;
+  rejectionReason: string | null;
   cancelledAt: string | null;
   releaseMode: string;
   secretCompletionCode?: string;

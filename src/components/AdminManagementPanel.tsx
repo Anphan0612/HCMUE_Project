@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, History, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Unlock, Users, Wallet, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ClipboardCheck, ExternalLink, History, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Unlock, Users, Wallet, X } from 'lucide-react';
 import { AuthApiError, AuthSessionUser } from '../services/auth/authApi';
 import {
+  AdminSurveyModerationItem,
   AdminUserSummary,
   AuditLogEntry,
   LedgerJournalItem,
   PricingConfigData,
+  approveAdminSurvey,
   fetchAdminAuditLogs,
   fetchAdminLedgerJournals,
   fetchAdminPricing,
   fetchAdminPricingHistory,
+  fetchAdminSurveys,
   fetchAdminUsers,
   grantAdminTestCredit,
   lockUserAccount,
   regenerateAdminRecoveryCodes,
+  rejectAdminSurvey,
   reverseAdminLedgerJournal,
   unlockUserAccount,
   updateAdminPricing,
@@ -26,7 +30,7 @@ interface AdminManagementPanelProps {
   onMfaOrSessionLost: (reason: 'session-expired' | 'mfa-required') => void;
 }
 
-type Tab = 'users' | 'pricing' | 'ledger' | 'audit' | 'recovery';
+type Tab = 'users' | 'surveys' | 'pricing' | 'ledger' | 'audit' | 'recovery';
 
 const BPS_DENOMINATOR = BigInt(10000);
 const HALF_BPS = BigInt(5000);
@@ -90,8 +94,17 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const creditKeyInputId = useId();
   const pricingReqSeqRef = useRef(0);
   const ledgerReqSeqRef = useRef(0);
+  const surveysReqSeqRef = useRef(0);
   const [tab, setTab] = useState<Tab>('users');
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [moderationSurveys, setModerationSurveys] = useState<AdminSurveyModerationItem[]>([]);
+  const [surveyStatusFilter, setSurveyStatusFilter] = useState<'PENDING_APPROVAL' | 'ACTIVE' | 'REJECTED' | 'ALL'>('PENDING_APPROVAL');
+  const [surveySearch, setSurveySearch] = useState('');
+  const [surveysPage, setSurveysPage] = useState(0);
+  const [surveysTotalPages, setSurveysTotalPages] = useState(1);
+  const [approveNoteBySurvey, setApproveNoteBySurvey] = useState<Record<number, string>>({});
+  const [approveKeyBySurvey, setApproveKeyBySurvey] = useState<Record<number, string>>({});
+  const [rejectReasonBySurvey, setRejectReasonBySurvey] = useState<Record<number, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [ledgerJournals, setLedgerJournals] = useState<LedgerJournalItem[]>([]);
   const [ledgerPage, setLedgerPage] = useState(0);
@@ -122,6 +135,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const resetTransientState = useCallback(() => {
     pricingReqSeqRef.current += 1;
     ledgerReqSeqRef.current += 1;
+    surveysReqSeqRef.current += 1;
     setLoading(false);
     setNewRecoveryCodes([]);
     setErrorMessage(null);
@@ -130,6 +144,8 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     setCreditReason('');
     setReverseReasonByJournal({});
     setReverseKeyByJournal({});
+    setApproveNoteBySurvey({});
+    setRejectReasonBySurvey({});
   }, []);
 
   const handleClose = useCallback(() => {
@@ -176,10 +192,15 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const handleTabChange = (nextTab: Tab) => {
     pricingReqSeqRef.current += 1;
     ledgerReqSeqRef.current += 1;
+    surveysReqSeqRef.current += 1;
     setLoading(false);
     setNewRecoveryCodes([]);
     setErrorMessage(null);
     setStatusMessage(null);
+    if (nextTab === 'surveys') {
+      setSurveyStatusFilter('PENDING_APPROVAL');
+      setSurveySearch('');
+    }
     setTab(nextTab);
   };
 
@@ -277,10 +298,44 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     }
   }, [handleApiError]);
 
+  const loadModerationSurveys = useCallback(
+    async (page = 0, status = 'PENDING_APPROVAL', query = '') => {
+      const seq = ++surveysReqSeqRef.current;
+      setLoading(true);
+      setErrorMessage(null);
+      try {
+        const result = await fetchAdminSurveys({ page, size: 10, status, search: query });
+        if (seq !== surveysReqSeqRef.current) return;
+        setModerationSurveys(result.items);
+        setSurveysPage(result.page);
+        setSurveysTotalPages(Math.max(1, result.totalPages));
+        setApproveKeyBySurvey((prev) => {
+          const next = { ...prev };
+          for (const item of result.items) {
+            if (!next[item.id]) {
+              next[item.id] = generateIdempotencyKey(`approve-${item.id}`);
+            }
+          }
+          return next;
+        });
+      } catch (err) {
+        if (seq !== surveysReqSeqRef.current) return;
+        handleApiError(err, 'Không thể tải hàng chờ duyệt khảo sát.');
+      } finally {
+        if (seq === surveysReqSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [handleApiError]
+  );
+
   useEffect(() => {
     if (!isOpen || sessionUser?.role !== 'ADMIN' || !sessionUser.mfaVerified) return;
     if (tab === 'users') {
       loadUsers();
+    } else if (tab === 'surveys') {
+      loadModerationSurveys(0, 'PENDING_APPROVAL', '');
     } else if (tab === 'pricing') {
       loadPricing(0);
     } else if (tab === 'ledger') {
@@ -288,7 +343,119 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     } else if (tab === 'audit') {
       loadAuditLogs();
     }
-  }, [isOpen, tab, sessionUser?.role, sessionUser?.mfaVerified, loadUsers, loadPricing, loadLedgerJournals, loadAuditLogs]);
+  }, [isOpen, tab, sessionUser?.role, sessionUser?.mfaVerified, loadUsers, loadModerationSurveys, loadPricing, loadLedgerJournals, loadAuditLogs]);
+
+  const handleApproveSurvey = async (item: AdminSurveyModerationItem) => {
+    const seq = ++surveysReqSeqRef.current;
+    const idempotencyKey = approveKeyBySurvey[item.id] || generateIdempotencyKey(`approve-${item.id}`);
+    setApproveKeyBySurvey((prev) => ({ ...prev, [item.id]: idempotencyKey }));
+    const note = (approveNoteBySurvey[item.id] || '').trim();
+    setLoading(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await approveAdminSurvey(item.id, {
+        idempotencyKey,
+        note: note || undefined,
+      });
+      if (seq !== surveysReqSeqRef.current) return;
+      setStatusMessage(
+        `Đã duyệt khảo sát #${item.id}, tạm giữ ${formatVnd(result.data.totalBudget)} (Hold #${result.data.approvalHoldId ?? '?'}) và chuyển sang ACTIVE.`
+      );
+      setApproveNoteBySurvey((prev) => ({ ...prev, [item.id]: '' }));
+      setApproveKeyBySurvey((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      const nextPage = moderationSurveys.length === 1 && surveysPage > 0 ? surveysPage - 1 : surveysPage;
+      try {
+        const refreshed = await fetchAdminSurveys({ page: nextPage, size: 10, status: surveyStatusFilter, search: surveySearch });
+        if (seq !== surveysReqSeqRef.current) return;
+        setModerationSurveys(refreshed.items);
+        setSurveysPage(refreshed.page);
+        setSurveysTotalPages(Math.max(1, refreshed.totalPages));
+        setApproveKeyBySurvey((prev) => {
+          const next = { ...prev };
+          for (const row of refreshed.items) {
+            if (!next[row.id]) {
+              next[row.id] = generateIdempotencyKey(`approve-${row.id}`);
+            }
+          }
+          return next;
+        });
+      } catch (refreshErr) {
+        if (seq !== surveysReqSeqRef.current) return;
+        if (
+          refreshErr instanceof AuthApiError &&
+          (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')
+        ) {
+          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
+          return;
+        }
+        setErrorMessage('Đã duyệt khảo sát thành công nhưng chưa tải lại được hàng chờ. Vui lòng nhấn Tìm để làm mới.');
+      }
+    } catch (err) {
+      if (seq !== surveysReqSeqRef.current) return;
+      handleApiError(err, 'Không thể phê duyệt khảo sát.');
+    } finally {
+      if (seq === surveysReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleRejectSurvey = async (item: AdminSurveyModerationItem) => {
+    const reason = (rejectReasonBySurvey[item.id] || '').trim();
+    if (reason.length < 10 || reason.length > 500) {
+      setErrorMessage('Lý do từ chối khảo sát phải từ 10 đến 500 ký tự.');
+      return;
+    }
+    const seq = ++surveysReqSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await rejectAdminSurvey(item.id, { reason });
+      if (seq !== surveysReqSeqRef.current) return;
+      setStatusMessage(`Đã từ chối khảo sát #${item.id} và lưu lý do phản hồi.`);
+      setRejectReasonBySurvey((prev) => ({ ...prev, [item.id]: '' }));
+      const nextPage = moderationSurveys.length === 1 && surveysPage > 0 ? surveysPage - 1 : surveysPage;
+      try {
+        const refreshed = await fetchAdminSurveys({ page: nextPage, size: 10, status: surveyStatusFilter, search: surveySearch });
+        if (seq !== surveysReqSeqRef.current) return;
+        setModerationSurveys(refreshed.items);
+        setSurveysPage(refreshed.page);
+        setSurveysTotalPages(Math.max(1, refreshed.totalPages));
+        setApproveKeyBySurvey((prev) => {
+          const next = { ...prev };
+          for (const row of refreshed.items) {
+            if (!next[row.id]) {
+              next[row.id] = generateIdempotencyKey(`approve-${row.id}`);
+            }
+          }
+          return next;
+        });
+      } catch (refreshErr) {
+        if (seq !== surveysReqSeqRef.current) return;
+        if (
+          refreshErr instanceof AuthApiError &&
+          (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')
+        ) {
+          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
+          return;
+        }
+        setErrorMessage('Đã từ chối khảo sát thành công nhưng chưa tải lại được hàng chờ. Vui lòng nhấn Tìm để làm mới.');
+      }
+    } catch (err) {
+      if (seq !== surveysReqSeqRef.current) return;
+      handleApiError(err, 'Không thể từ chối khảo sát.');
+    } finally {
+      if (seq === surveysReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
 
   const handleGrantTestCredit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -566,6 +733,18 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         >
           <Users className="w-3.5 h-3.5" aria-hidden="true" />
           Tài khoản
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'surveys'}
+          onClick={() => handleTabChange('surveys')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+            tab === 'surveys' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
+          Duyệt khảo sát
         </button>
         <button
           type="button"
@@ -1062,7 +1241,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {ledgerJournals.map((j) => {
-                    const reversible = j.reversesJournalId === null && j.reversedByJournalId === null;
+                    const isSurveyHold =
+                      j.eventType === 'HOLD_BUDGET' && j.entries.some((e) => e.surveyId !== null);
+                    const reversible =
+                      !isSurveyHold && j.reversesJournalId === null && j.reversedByJournalId === null;
                     return (
                       <tr key={j.id}>
                         <td className="px-3 py-2 align-top">
@@ -1097,6 +1279,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                           ) : j.reversedByJournalId !== null ? (
                             <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
                               Đã bù #{j.reversedByJournalId}
+                            </span>
+                          ) : isSurveyHold ? (
+                            <span className="inline-block rounded bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 max-w-36">
+                              Gắn khảo sát — chỉ giải phóng qua luồng hủy/đóng khảo sát
                             </span>
                           ) : reversible ? (
                             <div className="flex flex-col gap-1.5 min-w-36">
@@ -1154,6 +1340,226 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                     type="button"
                     disabled={loading || ledgerPage + 1 >= ledgerTotalPages}
                     onClick={() => loadLedgerJournals(ledgerPage + 1)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Sau
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'surveys' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Lọc trạng thái khảo sát"
+                value={surveyStatusFilter}
+                onChange={(e) => {
+                  const next = e.target.value as 'PENDING_APPROVAL' | 'ACTIVE' | 'REJECTED' | 'ALL';
+                  setSurveyStatusFilter(next);
+                  void loadModerationSurveys(0, next, surveySearch);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
+              >
+                <option value="PENDING_APPROVAL">Chờ duyệt (PENDING_APPROVAL)</option>
+                <option value="ACTIVE">Đã duyệt / Đang mở (ACTIVE)</option>
+                <option value="REJECTED">Đã từ chối (REJECTED)</option>
+                <option value="ALL">Tất cả trạng thái</option>
+              </select>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void loadModerationSurveys(0, surveyStatusFilter, surveySearch);
+                }}
+                className="flex flex-1 min-w-[200px] gap-2"
+              >
+                <input
+                  type="text"
+                  aria-label="Tìm kiếm khảo sát trong hàng chờ duyệt"
+                  value={surveySearch}
+                  onChange={(e) => setSurveySearch(e.target.value)}
+                  placeholder="Tìm theo tiêu đề, email người đăng hoặc URL..."
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Tìm
+                </button>
+              </form>
+            </div>
+
+            {moderationSurveys.length === 0 && !loading ? (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+                Không có khảo sát nào phù hợp bộ lọc hiện tại.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {moderationSurveys.map((item) => {
+                  const isOwnSurvey = sessionUser?.userId === item.creatorId;
+                  const insufficientFunds = BigInt(item.creatorAvailableBalanceVnd) < BigInt(item.totalBudget);
+                  return (
+                    <article
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-500">#{item.id}</span>
+                            <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-900">
+                              {item.status}
+                            </span>
+                            {item.pricingTier && (
+                              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-800">
+                                Bậc {item.pricingTier} • v{item.pricingConfigVersion ?? '?'}
+                              </span>
+                            )}
+                            {item.punycodeHost && (
+                              <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                                <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                Punycode / Homograph warning
+                              </span>
+                            )}
+                            {!item.knownFormProvider && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
+                                <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                Domain ngoài danh sách quen thuộc ({item.externalFormHost || 'unknown'})
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900 break-words">{item.title}</h3>
+                          <p className="text-slate-600">
+                            Người đăng: <strong>{item.creatorFullName}</strong> ({item.creatorEmail})
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-right font-mono tabular-nums shrink-0">
+                          <div className="font-sans text-[11px] text-slate-500">Ngân sách cần giữ</div>
+                          <div className="text-sm font-bold text-indigo-950">{formatVnd(item.totalBudget)}</div>
+                          <div className={`font-sans text-[11px] ${insufficientFunds ? 'font-semibold text-rose-700' : 'text-emerald-700'}`}>
+                            Ví khả dụng: <span className="font-mono">{formatVnd(item.creatorAvailableBalanceVnd)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-slate-700">
+                        <div>
+                          <span className="block font-semibold text-slate-900">Mục đích nghiên cứu:</span>
+                          <p className="whitespace-pre-wrap">{item.researchPurpose || '—'}</p>
+                        </div>
+                        <div>
+                          <span className="block font-semibold text-slate-900">Nội dung đồng ý tham gia:</span>
+                          <p className="whitespace-pre-wrap">{item.consentText || '—'}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                        <a
+                          href={item.externalFormUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-indigo-700 hover:underline break-all"
+                        >
+                          <span>{item.externalFormUrl}</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        </a>
+                        <span className="tabular-nums">
+                          {item.durationMinutes} phút × {item.targetResponses} mẫu • Thưởng SV {formatVnd(item.rewardPerResponse)}/mẫu
+                        </span>
+                      </div>
+
+                      {item.status === 'PENDING_APPROVAL' && (
+                        isOwnSurvey ? (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
+                            Bạn là người tạo khảo sát này — không thể tự phê duyệt hoặc tự từ chối (chống xung đột lợi ích).
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                            <div className="space-y-2">
+                              <input
+                                type="text"
+                                maxLength={500}
+                                aria-label={`Ghi chú phê duyệt cho khảo sát #${item.id}`}
+                                placeholder="Ghi chú phê duyệt (tùy chọn)"
+                                value={approveNoteBySurvey[item.id] || ''}
+                                onChange={(e) =>
+                                  setApproveNoteBySurvey((prev) => ({ ...prev, [item.id]: e.target.value }))
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => void handleApproveSurvey(item)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                                <span>Duyệt &amp; Tạm giữ {formatVnd(item.totalBudget)}</span>
+                              </button>
+                            </div>
+                            <div className="space-y-2">
+                              <input
+                                type="text"
+                                maxLength={500}
+                                aria-label={`Lý do từ chối khảo sát #${item.id}`}
+                                placeholder="Lý do từ chối bắt buộc (10–500 ký tự)"
+                                value={rejectReasonBySurvey[item.id] || ''}
+                                onChange={(e) =>
+                                  setRejectReasonBySurvey((prev) => ({ ...prev, [item.id]: e.target.value }))
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => void handleRejectSurvey(item)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                              >
+                                <span>Từ chối khảo sát</span>
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      )}
+
+                      {item.status === 'ACTIVE' && item.approvalHoldId != null && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-950">
+                          Đã duyệt bởi <strong>{item.approvedByEmail || `#${item.approvedBy}`}</strong> • Hold <code className="font-mono">#{item.approvalHoldId}</code> • Journal <code className="font-mono">#{item.approvalJournalId}</code>
+                        </div>
+                      )}
+
+                      {item.status === 'REJECTED' && item.rejectionReason && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-900">
+                          Từ chối bởi <strong>{item.rejectedByEmail || `#${item.rejectedBy}`}</strong>: {item.rejectionReason}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {surveysTotalPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-slate-600">
+                <span>Trang {surveysPage + 1} / {surveysTotalPages}</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={loading || surveysPage <= 0}
+                    onClick={() => void loadModerationSurveys(surveysPage - 1, surveyStatusFilter, surveySearch)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Trước
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading || surveysPage + 1 >= surveysTotalPages}
+                    onClick={() => void loadModerationSurveys(surveysPage + 1, surveyStatusFilter, surveySearch)}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
                   >
                     Sau

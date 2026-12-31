@@ -54,6 +54,8 @@ public class LedgerService {
 
     public static final String BOOK_SIMULATED = "SIMULATED";
     public static final String CURRENCY_VND = "VND";
+    public static final String SYSTEM_IDEMPOTENCY_PREFIX = "sys:";
+    private static final String LEGACY_SYSTEM_HOLD_PREFIX = "survey-approval-hold:";
 
     public static final String DIRECTION_DEBIT = "DEBIT";
     public static final String DIRECTION_CREDIT = "CREDIT";
@@ -270,7 +272,7 @@ public class LedgerService {
             );
         }
         String trimmedReason = requireReason(request.reason());
-        String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
+        String idempotencyKey = requireClientIdempotencyKey(request.idempotencyKey());
         String fingerprint = sha256Hex(EVENT_TEST_CREDIT + "|" + targetUserId + "|" + amountVnd + "|" + trimmedReason);
 
         acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + idempotencyKey);
@@ -467,6 +469,166 @@ public class LedgerService {
         return loadJournalById(journalId);
     }
 
+    /**
+     * Atomically holds survey budget from creator's available balance into survey_free
+     * during independent Admin approval (S3-04).
+     * Participates strictly in the caller's transaction (no REQUIRES_NEW) so any failure
+     * after this call rolls back wallet, hold, journal, and transaction projection together.
+     */
+    @Transactional
+    public SurveyBudgetHoldResult holdBudgetForSurveyApproval(
+            long creatorId,
+            long actorAdminId,
+            long amountVnd,
+            long surveyId,
+            String surveyTitle,
+            String businessIdempotencyKey
+    ) {
+        if (amountVnd <= 0L) {
+            throw new BusinessException("Số tiền tạm giữ phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        assertSimulatedBookOnly(releaseMode);
+
+        String normalizedKey = requireSystemIdempotencyKey(businessIdempotencyKey);
+        String fingerprint = sha256Hex(EVENT_HOLD_BUDGET + "|" + creatorId + "|" + amountVnd + "|" + surveyId);
+
+        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + normalizedKey);
+        LedgerJournalResponse existing = findJournalByIdempotency(BOOK_SIMULATED, normalizedKey, fingerprint);
+        if (existing != null) {
+            List<Map<String, Object>> holds = jdbcTemplate.queryForList(
+                    """
+                    SELECT h.id, h.journal_id, h.survey_id, h.reference_code, h.amount_vnd, h.remaining_vnd, h.status, w.available_balance
+                    FROM wallet_holds h
+                    JOIN wallets w ON w.id = h.wallet_id
+                    WHERE h.journal_id = ?
+                    """,
+                    existing.id()
+            );
+            if (holds.size() != 1) {
+                throw new BusinessException(
+                        "Không tìm thấy khoản tạm giữ duy nhất gắn với bút toán HOLD_BUDGET.",
+                        HttpStatus.CONFLICT,
+                        "HOLD_NOT_REVERSIBLE"
+                );
+            }
+            Map<String, Object> hold = holds.get(0);
+            Long holdSurveyId = hold.get("survey_id") == null ? null : ((Number) hold.get("survey_id")).longValue();
+            String holdStatus = (String) hold.get("status");
+            long holdAmount = ((Number) hold.get("amount_vnd")).longValue();
+            long holdRemaining = ((Number) hold.get("remaining_vnd")).longValue();
+            if (!Long.valueOf(surveyId).equals(holdSurveyId) || !"ACTIVE".equals(holdStatus) || holdRemaining != holdAmount) {
+                throw new BusinessException(
+                        "Khoản tạm giữ ngân sách không còn hợp lệ hoặc không khớp khảo sát.",
+                        HttpStatus.CONFLICT,
+                        "HOLD_NOT_REVERSIBLE"
+                );
+            }
+            return new SurveyBudgetHoldResult(
+                    ((Number) hold.get("id")).longValue(),
+                    ((Number) hold.get("journal_id")).longValue(),
+                    (String) hold.get("reference_code"),
+                    holdAmount,
+                    ((Number) hold.get("available_balance")).longValue()
+            );
+        }
+
+        ensureWalletRowExists(creatorId);
+        WalletRow wallet = lockWalletByUserId(creatorId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
+        if (wallet.availableBalance() < amountVnd) {
+            throw new BusinessException(
+                    "Số dư khả dụng của người đăng không đủ để duyệt khảo sát. Cần: "
+                            + amountVnd + "đ, hiện có: " + wallet.availableBalance() + "đ.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_FUNDS"
+            );
+        }
+
+        final long newAvailable;
+        final long newPending;
+        try {
+            newAvailable = Math.subtractExact(wallet.availableBalance(), amountVnd);
+            newPending = Math.addExact(wallet.pendingBalance(), amountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư tạm giữ vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = available_balance - ?,
+                    pending_balance = pending_balance + ?,
+                    version = version + 1,
+                    updated_at = clock_timestamp()
+                WHERE id = ? AND available_balance >= ?
+                """,
+                amountVnd,
+                amountVnd,
+                wallet.id(),
+                amountVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException(
+                    "Số dư khả dụng của người đăng không đủ để tạm giữ ngân sách.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_FUNDS"
+            );
+        }
+
+        String referenceCode = generateReferenceCode("HOLD");
+        String description = truncate("Tạm giữ ngân sách khi duyệt khảo sát #" + surveyId + ": " + (surveyTitle == null ? "" : surveyTitle), MAX_REASON_LENGTH);
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_CREATOR_AVAILABLE, DIRECTION_DEBIT, amountVnd, newAvailable, surveyId),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_SURVEY_FREE, DIRECTION_CREDIT, amountVnd, newPending, surveyId)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_HOLD_BUDGET,
+                referenceCode,
+                normalizedKey,
+                fingerprint,
+                null,
+                actorAdminId,
+                description,
+                entries
+        );
+
+        Long holdId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO wallet_holds (
+                    book_code, wallet_id, survey_id, journal_id,
+                    reference_code, idempotency_key, amount_vnd, remaining_vnd, status,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', clock_timestamp(), clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                BOOK_SIMULATED,
+                wallet.id(),
+                surveyId,
+                journalId,
+                referenceCode,
+                normalizedKey,
+                amountVnd,
+                amountVnd
+        );
+        if (holdId == null) {
+            throw new IllegalStateException("Failed to create wallet hold for survey approval");
+        }
+
+        insertTransactionProjection(
+                wallet.id(),
+                EVENT_HOLD_BUDGET,
+                amountVnd,
+                newAvailable,
+                referenceCode,
+                description
+        );
+
+        return new SurveyBudgetHoldResult(holdId, journalId, referenceCode, amountVnd, newAvailable);
+    }
+
     @Transactional
     public LedgerJournalResponse rewardStudent(long studentId, long rewardAmountVnd, Long surveyId, String surveyTitle) {
         if (rewardAmountVnd <= 0L) {
@@ -548,7 +710,7 @@ public class LedgerService {
                     "VALIDATION_ERROR"
             );
         }
-        String normalizedKey = requireIdempotencyKey(idempotencyKey);
+        String normalizedKey = requireClientIdempotencyKey(idempotencyKey);
         String fingerprint = sha256Hex(EVENT_WITHDRAWAL_REQUEST + "|" + userId + "|" + amountVnd + "|" + sha256Hex(trimmedBankInfo));
 
         acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + normalizedKey);
@@ -634,21 +796,48 @@ public class LedgerService {
     ) {
         User admin = PrincipalAssertions.requireAdmin(currentUser);
         String trimmedReason = requireReason(request.reason());
-        String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
+        String idempotencyKey = requireClientIdempotencyKey(request.idempotencyKey());
         String fingerprint = sha256Hex(EVENT_COMPENSATING_REVERSAL + "|" + journalId);
 
-        List<String> targetBooks = jdbcTemplate.queryForList(
-                "SELECT book_code FROM ledger_journals WHERE id = ?",
-                String.class,
+        List<Map<String, Object>> targetRows = jdbcTemplate.queryForList(
+                "SELECT book_code, event_type FROM ledger_journals WHERE id = ?",
                 journalId
         );
-        if (targetBooks.isEmpty()) {
+        if (targetRows.isEmpty()) {
             throw new BusinessException("Không tìm thấy bút toán sổ cái cần đảo.", HttpStatus.NOT_FOUND, "JOURNAL_NOT_FOUND");
         }
-        String targetBook = targetBooks.get(0);
+        String targetBook = (String) targetRows.get(0).get("book_code");
+        String targetEventType = (String) targetRows.get(0).get("event_type");
         assertSimulatedBookOnly(targetBook);
 
-        // Canonical lock order: IDEM -> REV -> wallets (id ASC) -> wallet_holds
+        // Canonical lock order (S304-F1/F4): surveys (if HOLD_BUDGET linked) -> IDEM -> REV -> wallets (id ASC) -> wallet_holds
+        if (EVENT_HOLD_BUDGET.equals(targetEventType)) {
+            List<Long> linkedSurveyIds = jdbcTemplate.queryForList(
+                    "SELECT survey_id FROM wallet_holds WHERE journal_id = ? AND survey_id IS NOT NULL",
+                    Long.class,
+                    journalId
+            );
+            for (Long surveyId : new TreeSet<>(linkedSurveyIds)) {
+                List<String> surveyStatuses = jdbcTemplate.queryForList(
+                        "SELECT status FROM surveys WHERE id = ? FOR UPDATE",
+                        String.class,
+                        surveyId
+                );
+                if (!surveyStatuses.isEmpty()) {
+                    String surveyStatus = surveyStatuses.get(0);
+                    if (!"CANCELLED".equals(surveyStatus) && !"CLOSED".equals(surveyStatus)) {
+                        throw new BusinessException(
+                                "Không thể đảo bút toán tạm giữ HOLD_BUDGET khi khảo sát #" + surveyId
+                                        + " đang ở trạng thái " + surveyStatus + ". Hãy đóng/hủy khảo sát theo quy trình riêng.",
+                                HttpStatus.CONFLICT,
+                                "SURVEY_ACTIVE_HOLD_NOT_REVERSIBLE"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Canonical lock order: surveys -> IDEM -> REV -> wallets (id ASC) -> wallet_holds
         acquireAdvisoryLock("hcmue_ledger_idem:" + targetBook + ":" + idempotencyKey);
         LedgerJournalResponse replay = findJournalByIdempotency(targetBook, idempotencyKey, fingerprint);
         if (replay != null) {
@@ -1295,6 +1484,27 @@ public class LedgerService {
                     HttpStatus.BAD_REQUEST,
                     "VALIDATION_ERROR"
             );
+        }
+        return trimmed;
+    }
+
+    private static String requireClientIdempotencyKey(String key) {
+        String trimmed = requireIdempotencyKey(key);
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith(SYSTEM_IDEMPOTENCY_PREFIX) || lower.startsWith(LEGACY_SYSTEM_HOLD_PREFIX)) {
+            throw new BusinessException(
+                    "Khóa chống lặp không được bắt đầu bằng tiền tố dành riêng của hệ thống.",
+                    HttpStatus.BAD_REQUEST,
+                    "RESERVED_IDEMPOTENCY_KEY"
+            );
+        }
+        return trimmed;
+    }
+
+    private static String requireSystemIdempotencyKey(String key) {
+        String trimmed = requireIdempotencyKey(key);
+        if (!trimmed.startsWith(SYSTEM_IDEMPOTENCY_PREFIX)) {
+            throw new IllegalArgumentException("System idempotency key must start with " + SYSTEM_IDEMPOTENCY_PREFIX);
         }
         return trimmed;
     }
