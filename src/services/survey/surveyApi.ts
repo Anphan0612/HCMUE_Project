@@ -1,4 +1,5 @@
 import { parseJsonEnvelope, requestWithCsrf } from '../auth/authApi';
+import { validateExternalFormUrl } from './surveyValidation';
 
 export type SurveyStatus =
   | 'DRAFT'
@@ -378,11 +379,7 @@ export async function fetchCreatorSurveyDetail(
 
 export function isSafeHttpsUrl(value: string | null | undefined): boolean {
   if (!value) return false;
-  try {
-    return new URL(value).protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return validateExternalFormUrl(value) === null;
 }
 
 export async function createSurveyDraft(

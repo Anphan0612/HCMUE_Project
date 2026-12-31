@@ -30,6 +30,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -458,8 +463,8 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].id").value(sIneligible));
 
-        // LIKE wildcard escape: searching "100%" only matches the literal "100%" title
-        mvc.perform(get("/api/surveys/catalog?search=100%25").cookie(viewerSession))
+        // LIKE wildcard escape: searching "100%" only matches the literal "100%" title (avoid double-encoding %25)
+        mvc.perform(get("/api/surveys/catalog").param("search", "100%").cookie(viewerSession))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value(sEligible1));
@@ -617,17 +622,26 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(jsonPath("$.data.summary.publishedTargetResponses").value(30))
                 .andExpect(jsonPath("$.data.surveys.totalElements").value(2))
                 .andReturn();
+        // Independent expected values from V7 pricing v1 (S tier: P = 5,000 VND, bps = 6,000 => R = 3,000, F = 2,000, N = 10 => budget = 50,000)
+        final long expectedPricePerResponse = 5_000L;
+        final long expectedRewardPerResponse = 3_000L;
+        final long expectedPlatformFee = 2_000L;
+        final long expectedHoldTotal = 50_000L;
+        final long expectedAvailableAfterHold = 450_000L;
+
         JsonNode dashData = objectMapper.readTree(dashRes.getResponse().getContentAsString()).path("data");
         long available = dashData.path("summary").path("walletAvailableBalanceVnd").asLong();
+        long pending = dashData.path("summary").path("walletPendingBalanceVnd").asLong();
         long holdRemaining = dashData.path("summary").path("totalActiveHoldRemainingVnd").asLong();
-        assertThat(available + holdRemaining).isEqualTo(500_000L);
-        assertThat(holdRemaining).isGreaterThan(0L);
+        assertThat(available).isEqualTo(expectedAvailableAfterHold);
+        assertThat(pending).isEqualTo(expectedHoldTotal);
+        assertThat(holdRemaining).isEqualTo(expectedHoldTotal);
 
         mvc.perform(get("/api/surveys/creator/surveys/" + activeSurveyA).cookie(creatorASession))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.approvalHoldId").isNumber())
                 .andExpect(jsonPath("$.data.holdStatus").value("ACTIVE"))
-                .andExpect(jsonPath("$.data.holdRemainingVnd").value(holdRemaining))
+                .andExpect(jsonPath("$.data.holdRemainingVnd").value(expectedHoldTotal))
                 .andExpect(jsonPath("$.data.secretCompletionCode").value("CODE-CREATOR-A"));
 
         // 6. Hardened POST /api/surveys/{id}/submit guards
@@ -695,10 +709,10 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("TARGET_CRITERIA_NOT_MET"));
 
-        // 7. M1: null/blank completion code fails closed; blank caller code rejected with 400
+        // 7. M1/R2-m1: null/blank completion code and missing hold fail closed
         Long noCodeSurvey = insertSurvey(
                 creatorA.getId(), null, "Khảo sát thiếu mã hoàn thành", "ACTIVE",
-                5, 10, 0, 5000, 3500, "S", null, null, null, null,
+                5, 10, 0, 5000, 3000, "S", null, null, null, null,
                 Instant.now().plus(Duration.ofDays(3)), Instant.now().minus(Duration.ofHours(1)), null
         );
         mvc.perform(post("/api/surveys/" + noCodeSurvey + "/submit")
@@ -710,15 +724,21 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("COMPLETION_CODE_NOT_CONFIGURED"));
 
-        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+        Long noHoldSurvey = insertSurvey(
+                creatorA.getId(), null, "Khảo sát thiếu hold", "ACTIVE",
+                5, 10, 0, 5000, 3000, "S", null, null, null, null,
+                Instant.now().plus(Duration.ofDays(3)), Instant.now().minus(Duration.ofHours(1)), "VALID-NO-HOLD"
+        );
+        mvc.perform(post("/api/surveys/" + noHoldSurvey + "/submit")
                         .cookie(xsrf, studentBSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .param("studentId", String.valueOf(studentB.getId()))
-                        .param("completionCode", "   ")
+                        .param("completionCode", "VALID-NO-HOLD")
                         .param("durationSeconds", "200"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_HOLD_NOT_CONFIGURED"));
 
-        // 8. M2: Eligible student submits once -> hold decremented, submission recorded masked, duplicate blocked
+        // 8. R2-M1/M2: Eligible student blank code -> 400; concurrent duplicate submits -> exactly one 200 and one 409 ALREADY_SUBMITTED
         studentB.setFacultyName("CNTT");
         studentB.setMajorName("Kỹ thuật phần mềm");
         studentB.setAcademicYear(3);
@@ -733,32 +753,69 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_COMPLETION_CODE"));
 
-        Long rewardPerResponse = jdbc.queryForObject(
-                "SELECT reward_per_response FROM surveys WHERE id = ?",
-                Long.class,
-                activeSurveyA
-        );
-        mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
-                        .cookie(xsrf, studentBSession)
-                        .header("X-XSRF-TOKEN", xsrf.getValue())
-                        .param("studentId", String.valueOf(studentB.getId()))
-                        .param("completionCode", "code-creator-a")
-                        .param("durationSeconds", "200"))
-                .andExpect(status().isOk());
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> f1 = pool.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                                .cookie(xsrf, studentBSession)
+                                .header("X-XSRF-TOKEN", xsrf.getValue())
+                                .param("studentId", String.valueOf(studentB.getId()))
+                                .param("completionCode", "code-creator-a")
+                                .param("durationSeconds", "200"))
+                        .andReturn().getResponse().getStatus();
+            });
+            Future<Integer> f2 = pool.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
+                                .cookie(xsrf, studentBSession)
+                                .header("X-XSRF-TOKEN", xsrf.getValue())
+                                .param("studentId", String.valueOf(studentB.getId()))
+                                .param("completionCode", "CODE-CREATOR-A")
+                                .param("durationSeconds", "200"))
+                        .andReturn().getResponse().getStatus();
+            });
+            List<Integer> statuses = List.of(f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS));
+            assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+        } finally {
+            pool.shutdownNow();
+        }
 
+        // Verify double-entry reconciliation: creator pending_balance == hold.remaining_vnd == 50,000 - 5,000 = 45,000
         Long studentBalance = jdbc.queryForObject(
                 "SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'",
                 Long.class,
                 studentB.getId()
         );
-        assertThat(studentBalance).isEqualTo(rewardPerResponse);
+        assertThat(studentBalance).isEqualTo(expectedRewardPerResponse);
 
+        Long creatorPendingAfter = jdbc.queryForObject(
+                "SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'",
+                Long.class,
+                creatorA.getId()
+        );
         Long updatedHoldRemaining = jdbc.queryForObject(
                 "SELECT wh.remaining_vnd FROM wallet_holds wh JOIN surveys s ON s.approval_hold_id = wh.id WHERE s.id = ?",
                 Long.class,
                 activeSurveyA
         );
-        assertThat(updatedHoldRemaining).isEqualTo(holdRemaining - rewardPerResponse);
+        assertThat(creatorPendingAfter).isEqualTo(expectedHoldTotal - expectedPricePerResponse);
+        assertThat(updatedHoldRemaining).isEqualTo(expectedHoldTotal - expectedPricePerResponse);
+
+        Integer currentResponses = jdbc.queryForObject(
+                "SELECT current_responses FROM surveys WHERE id = ?",
+                Integer.class,
+                activeSurveyA
+        );
+        assertThat(currentResponses).isEqualTo(1);
+
+        Long platformRevenue = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'",
+                Long.class,
+                activeSurveyA
+        );
+        assertThat(platformRevenue).isEqualTo(expectedPlatformFee);
 
         String storedCode = jdbc.queryForObject(
                 "SELECT completion_code FROM submissions WHERE survey_id = ? AND student_id = ?",
@@ -768,7 +825,7 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
         );
         assertThat(storedCode).isEqualTo("[VERIFIED]");
 
-        // Duplicate submission is strictly blocked with 409 ALREADY_SUBMITTED and no double payout
+        // Subsequent duplicate submission explicitly returns 409 ALREADY_SUBMITTED
         mvc.perform(post("/api/surveys/" + activeSurveyA + "/submit")
                         .cookie(xsrf, studentBSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -777,13 +834,6 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                         .param("durationSeconds", "200"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ALREADY_SUBMITTED"));
-
-        Long balanceAfterDup = jdbc.queryForObject(
-                "SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'",
-                Long.class,
-                studentB.getId()
-        );
-        assertThat(balanceAfterDup).isEqualTo(rewardPerResponse);
 
         // NFD Vietnamese search query still matches NFC-stored title (m5)
         mvc.perform(get("/api/surveys/catalog")

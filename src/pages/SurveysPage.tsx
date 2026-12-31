@@ -143,6 +143,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
   const sessionUserRoleRef = useRef(sessionUser?.role);
   sessionUserRoleRef.current = sessionUser?.role;
   const sessionUserId = sessionUser?.userId ?? null;
+  const prevAuthUserIdRef = useRef<number | null>(isAuthenticated ? sessionUserId : null);
   const fillTitleId = useId();
   const catalogSearchId = useId();
   const catalogFacultyId = useId();
@@ -235,25 +236,32 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     };
   }, [isAuthenticated, workspaceTab, loadCatalog]);
 
-  // Reset session-scoped view, filters, and modals on logout or account switch
+  // Reset session-scoped view, filters, and modals only on logout or switching to a different account
   useEffect(() => {
-    catalogReqSeqRef.current += 1;
-    setWorkspaceTab('catalog');
-    setCatalogSearchInput('');
-    setCatalogFacultyInput('');
-    setCatalogMajorInput('');
-    setCatalogAcademicYear('');
-    setCatalogPricingTier('');
-    setCatalogSort('newest');
-    setCatalogEligibleOnly(false);
-    setCatalogPage(0);
-    setAppliedCatalogFilters({ search: '', faculty: '', major: '' });
-    setCatalogData(null);
-    setCatalogLoading(false);
-    setCatalogError(null);
-    setDashboardNotice(null);
-    setDetailModalSurveyId(null);
-    setDraftModalSurvey(null);
+    const currentAuthUserId = isAuthenticated ? sessionUserId : null;
+    const prevAuthUserId = prevAuthUserIdRef.current;
+    prevAuthUserIdRef.current = currentAuthUserId;
+
+    if (prevAuthUserId !== null && prevAuthUserId !== currentAuthUserId) {
+      catalogReqSeqRef.current += 1;
+      setWorkspaceTab('catalog');
+      setCatalogSearchInput('');
+      setCatalogFacultyInput('');
+      setCatalogMajorInput('');
+      setCatalogAcademicYear('');
+      setCatalogPricingTier('');
+      setCatalogSort('newest');
+      setCatalogEligibleOnly(false);
+      setCatalogPage(0);
+      setAppliedCatalogFilters({ search: '', faculty: '', major: '' });
+      setCatalogData(null);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      setDashboardNotice(null);
+      setDetailModalSurveyId(null);
+      setDraftModalSurvey(null);
+    }
+
     if (!isAuthenticated) {
       setActiveSurveyToFill(null);
       if (showCreateModal) {
@@ -685,7 +693,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {catalogData.items.map((item) => {
                       const progressPercent = item.targetResponses > 0
-                        ? Math.min(100, Math.round((item.currentResponses / item.targetResponses) * 100))
+                        ? Math.max(0, Math.min(100, Math.round((item.currentResponses / item.targetResponses) * 100)))
                         : 0;
                       return (
                         <article

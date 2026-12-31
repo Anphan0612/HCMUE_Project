@@ -106,6 +106,8 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
+    setCatalogDetail(null);
+    setCreatorDetail(null);
     setShowSecretCode(false);
 
     const load = async () => {
@@ -147,7 +149,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     ? item.remainingSlots ?? Math.max(0, item.targetResponses - item.currentResponses)
     : 0;
   const progressPercent = item && item.targetResponses > 0
-    ? Math.min(100, Math.round((item.currentResponses / item.targetResponses) * 100))
+    ? Math.max(0, Math.min(100, Math.round((item.currentResponses / item.targetResponses) * 100)))
     : 0;
 
   return (
@@ -421,6 +423,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                       </div>
                       <button
                         type="button"
+                        aria-pressed={showSecretCode}
                         onClick={() => setShowSecretCode((prev) => !prev)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                       >

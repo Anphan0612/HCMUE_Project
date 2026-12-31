@@ -115,8 +115,18 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const statusSelectId = useId();
   const searchInputId = useId();
   const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const onSessionExpiredRef = useRef(onSessionExpired);
   onSessionExpiredRef.current = onSessionExpired;
+  const onNoticeRef = useRef(onNotice);
+  onNoticeRef.current = onNotice;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | SurveyStatus>('ALL');
   const [searchInput, setSearchInput] = useState('');
@@ -143,6 +153,10 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
       if (seq !== reqSeqRef.current) return;
       if (result.surveys.totalPages > 0 && page >= result.surveys.totalPages) {
         setPage(result.surveys.totalPages - 1);
+        return;
+      }
+      if (result.surveys.totalPages === 0 && page > 0) {
+        setPage(0);
         return;
       }
       setData(result);
@@ -175,21 +189,25 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
 
   const handleCancelSurvey = async (item: CreatorSurveyDashboardItem) => {
     setError(null);
-    onNotice(null);
+    onNoticeRef.current(null);
     setConfirmCancelSurveyId(null);
     setCancellingSurveyId(item.id);
     try {
       const result = await cancelSurvey(item.id);
-      onNotice(result.message);
+      if (!mountedRef.current) return;
+      onNoticeRef.current(result.message);
       await loadDashboard();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
     } finally {
-      setCancellingSurveyId(null);
+      if (mountedRef.current) {
+        setCancellingSurveyId(null);
+      }
     }
   };
 

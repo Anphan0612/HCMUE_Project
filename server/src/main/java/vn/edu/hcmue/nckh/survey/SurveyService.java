@@ -447,7 +447,7 @@ public class SurveyService {
                     HttpStatus.BAD_REQUEST, "SPEEDING_DETECTED");
         }
 
-        // Fail closed when completion code is not configured; compare in constant time
+        // Fail closed when completion code is not configured; cap length and compare in constant time
         String expectedCode = survey.getSecretCompletionCode();
         if (expectedCode == null || expectedCode.isBlank()) {
             throw new BusinessException(
@@ -457,9 +457,21 @@ public class SurveyService {
             );
         }
         String normalizedCode = completionCode == null ? "" : completionCode.trim();
-        if (normalizedCode.isEmpty() || !constantTimeEqualsIgnoreCase(expectedCode.trim(), normalizedCode)) {
+        if (normalizedCode.isEmpty()
+                || normalizedCode.length() > SurveyValidationRules.SECRET_CODE_MAX
+                || !constantTimeEqualsIgnoreCase(expectedCode.trim(), normalizedCode)) {
             throw new BusinessException("Mã xác nhận hoàn thành không chính xác. Vui lòng kiểm tra mã ở trang cuối của form khảo sát.",
                     HttpStatus.BAD_REQUEST, "INVALID_COMPLETION_CODE");
+        }
+
+        // Fail closed when survey has no backing hold record from S3-04 approval
+        Long approvalHoldId = survey.getApprovalHoldId();
+        if (approvalHoldId == null) {
+            throw new BusinessException(
+                    "Khảo sát chưa có khoản tạm giữ ngân sách hợp lệ để chi trả thưởng.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_CONFIGURED"
+            );
         }
 
         // Enforce 1 student = 1 submission atomically via uk_survey_student (no plaintext secret stored)
@@ -493,49 +505,23 @@ public class SurveyService {
         }
         surveyRepository.save(survey);
 
-        // Canonical lock order: surveys -> wallets -> wallet_holds
-        // Chi trả thưởng cho sinh viên và trừ phần hold tương ứng nếu khảo sát có hold S3-04
-        walletService.rewardStudent(studentId, survey.getRewardPerResponse(), survey.getId(), survey.getTitle());
+        // Atomic double-entry hold settlement (surveys -> wallets [id ASC] -> wallet_holds):
+        // DEBIT survey_free(creator) P = CREDIT student_available R + CREDIT platform_revenue F
+        long pricePerResponse = survey.getPricePerResponse();
+        long rewardPerResponse = survey.getRewardPerResponse();
+        long platformFee = survey.getPlatformFeePerResponse() != null
+                ? survey.getPlatformFeePerResponse()
+                : Math.subtractExact(pricePerResponse, rewardPerResponse);
 
-        Long approvalHoldId = survey.getApprovalHoldId();
-        if (approvalHoldId != null) {
-            decrementSurveyHoldBalance(approvalHoldId, survey.getRewardPerResponse());
-        }
-    }
-
-    private void decrementSurveyHoldBalance(Long holdId, long debitAmountVnd) {
-        long[] holdState = jdbcTemplate.query(
-                "SELECT remaining_vnd, CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END FROM wallet_holds WHERE id = ? FOR UPDATE",
-                rs -> rs.next() ? new long[] { rs.getLong(1), rs.getLong(2) } : null,
-                holdId
-        );
-        if (holdState == null || holdState[1] != 1L) {
-            throw new BusinessException(
-                    "Khoản tạm giữ ngân sách của khảo sát không còn hiệu lực.",
-                    HttpStatus.CONFLICT,
-                    "SURVEY_HOLD_NOT_ACTIVE"
-            );
-        }
-        if (holdState[0] < debitAmountVnd) {
-            throw new BusinessException(
-                    "Số dư tạm giữ của khảo sát không đủ để chi trả thưởng.",
-                    HttpStatus.CONFLICT,
-                    "INSUFFICIENT_SURVEY_HOLD"
-            );
-        }
-        long newRemaining = holdState[0] - debitAmountVnd;
-        String nextStatus = newRemaining == 0L ? "SETTLED" : "ACTIVE";
-        jdbcTemplate.update(
-                """
-                UPDATE wallet_holds
-                SET remaining_vnd = ?,
-                    status = ?,
-                    updated_at = clock_timestamp()
-                WHERE id = ?
-                """,
-                newRemaining,
-                nextStatus,
-                holdId
+        walletService.settleSurveySubmissionFromHold(
+                survey.getCreatorId(),
+                studentId,
+                survey.getId(),
+                approvalHoldId,
+                pricePerResponse,
+                rewardPerResponse,
+                platformFee,
+                survey.getTitle()
         );
     }
 
