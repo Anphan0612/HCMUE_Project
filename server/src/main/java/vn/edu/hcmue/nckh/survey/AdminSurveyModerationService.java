@@ -12,7 +12,6 @@ import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
-import vn.edu.hcmue.nckh.pricing.PricingEngine;
 import vn.edu.hcmue.nckh.survey.dto.AdminSurveyModerationResponse;
 import vn.edu.hcmue.nckh.survey.dto.ApproveSurveyRequest;
 import vn.edu.hcmue.nckh.survey.dto.RejectSurveyRequest;
@@ -180,6 +179,9 @@ public class AdminSurveyModerationService {
 
         try {
             return transactionTemplate.execute(status -> {
+                // Canonical lock order: survey_approve_idem -> surveys -> ledger_idem -> wallets -> wallet_holds
+                acquireApprovalIdemLock(idempotencyKey);
+
                 Survey survey = surveyRepository.findByIdForUpdate(surveyId)
                         .orElseThrow(() -> new BusinessException(
                                 "Không tìm thấy khảo sát.",
@@ -198,9 +200,15 @@ public class AdminSurveyModerationService {
 
                 // Idempotent replay on the same already-approved survey (zero double hold)
                 if ("ACTIVE".equals(survey.getStatus())
-                        && idempotencyKey.equals(survey.getApprovalIdempotencyKey())
-                        && admin.getId().equals(survey.getApprovedBy())) {
-                    return loadModerationView(surveyId);
+                        && idempotencyKey.equals(survey.getApprovalIdempotencyKey())) {
+                    if (admin.getId().equals(survey.getApprovedBy())) {
+                        return loadModerationView(surveyId);
+                    }
+                    throw new BusinessException(
+                            "Khóa chống lặp (idempotencyKey) đã được sử dụng bởi quản trị viên khác.",
+                            HttpStatus.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT"
+                    );
                 }
 
                 List<Long> conflictingIds = jdbcTemplate.queryForList(
@@ -235,16 +243,17 @@ public class AdminSurveyModerationService {
                 }
 
                 if (survey.getTotalBudget() == null || survey.getTotalBudget() <= 0L
-                        || (survey.getQuoteConfirmedBudgetVnd() != null
-                        && !survey.getQuoteConfirmedBudgetVnd().equals(survey.getTotalBudget()))) {
+                        || survey.getQuoteConfirmedAt() == null
+                        || survey.getQuoteConfirmedBudgetVnd() == null
+                        || !survey.getQuoteConfirmedBudgetVnd().equals(survey.getTotalBudget())) {
                     throw new BusinessException(
-                            "Trạng thái báo giá ngân sách của khảo sát không nhất quán.",
+                            "Trạng thái báo giá ngân sách đã xác nhận của khảo sát không nhất quán.",
                             HttpStatus.CONFLICT,
                             "INVALID_SURVEY_QUOTE_STATE"
                     );
                 }
 
-                String holdBusinessKey = "survey-approval-hold:" + survey.getId();
+                String holdBusinessKey = LedgerService.SYSTEM_IDEMPOTENCY_PREFIX + "survey-approval-hold:" + survey.getId();
                 SurveyBudgetHoldResult hold = ledgerService.holdBudgetForSurveyApproval(
                         survey.getCreatorId(),
                         admin.getId(),
@@ -434,7 +443,7 @@ public class AdminSurveyModerationService {
                        s.updated_at
                 FROM surveys s
                 JOIN users creator ON creator.id = s.creator_id
-                LEFT JOIN wallets w ON w.user_id = s.creator_id
+                LEFT JOIN wallets w ON w.user_id = s.creator_id AND w.book_code = 'SIMULATED'
                 LEFT JOIN users approver ON approver.id = s.approved_by
                 LEFT JOIN users rejector ON rejector.id = s.rejected_by
                 """;
@@ -444,7 +453,7 @@ public class AdminSurveyModerationService {
         String formUrl = rs.getString("external_form_url");
         String host = extractHost(formUrl);
         boolean knownProvider = host != null && KNOWN_FORM_PROVIDERS.contains(host);
-        boolean punycodeHost = host != null && host.contains("xn--");
+        boolean punycodeHost = isPunycodeHost(host);
 
         return new AdminSurveyModerationResponse(
                 rs.getLong("id"),
@@ -489,10 +498,33 @@ public class AdminSurveyModerationService {
                 getNullableLong(rs, "rejected_by"),
                 rs.getString("rejected_by_email"),
                 rs.getString("rejection_reason"),
-                PricingEngine.RELEASE_MODE_SIMULATED,
+                ledgerService.getReleaseMode(),
                 getInstant(rs, "created_at"),
                 getInstant(rs, "updated_at")
         );
+    }
+
+    private void acquireApprovalIdemLock(String idempotencyKey) {
+        jdbcTemplate.query(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                rs -> {
+                    rs.next();
+                    return null;
+                },
+                "hcmue_survey_approve_idem:" + idempotencyKey
+        );
+    }
+
+    private static boolean isPunycodeHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        for (String label : host.split("\\.")) {
+            if (label.startsWith("xn--")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Instant getDbNow() {

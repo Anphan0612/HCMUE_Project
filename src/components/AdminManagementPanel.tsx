@@ -295,7 +295,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   }, [handleApiError]);
 
   const loadModerationSurveys = useCallback(
-    async (page = 0, status = surveyStatusFilter, query = surveySearch) => {
+    async (page = 0, status = 'PENDING_APPROVAL', query = '') => {
       const seq = ++surveysReqSeqRef.current;
       setLoading(true);
       setErrorMessage(null);
@@ -323,7 +323,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         }
       }
     },
-    [handleApiError, surveyStatusFilter, surveySearch]
+    [handleApiError]
   );
 
   useEffect(() => {
@@ -331,7 +331,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     if (tab === 'users') {
       loadUsers();
     } else if (tab === 'surveys') {
-      loadModerationSurveys(0);
+      loadModerationSurveys(0, 'PENDING_APPROVAL', '');
     } else if (tab === 'pricing') {
       loadPricing(0);
     } else if (tab === 'ledger') {
@@ -342,6 +342,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   }, [isOpen, tab, sessionUser?.role, sessionUser?.mfaVerified, loadUsers, loadModerationSurveys, loadPricing, loadLedgerJournals, loadAuditLogs]);
 
   const handleApproveSurvey = async (item: AdminSurveyModerationItem) => {
+    const seq = ++surveysReqSeqRef.current;
     const idempotencyKey = approveKeyBySurvey[item.id] || generateIdempotencyKey(`approve-${item.id}`);
     setApproveKeyBySurvey((prev) => ({ ...prev, [item.id]: idempotencyKey }));
     const note = (approveNoteBySurvey[item.id] || '').trim();
@@ -353,15 +354,30 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         idempotencyKey,
         note: note || undefined,
       });
+      if (seq !== surveysReqSeqRef.current) return;
       setStatusMessage(
         `Đã duyệt khảo sát #${item.id}, tạm giữ ${formatVnd(result.data.totalBudget)} (Hold #${result.data.approvalHoldId ?? '?'}) và chuyển sang ACTIVE.`
       );
       setApproveNoteBySurvey((prev) => ({ ...prev, [item.id]: '' }));
-      await loadModerationSurveys(surveysPage, surveyStatusFilter, surveySearch);
+      setApproveKeyBySurvey((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      const nextPage = moderationSurveys.length === 1 && surveysPage > 0 ? surveysPage - 1 : surveysPage;
+      try {
+        await loadModerationSurveys(nextPage, surveyStatusFilter, surveySearch);
+      } catch (refreshErr) {
+        if (seq !== surveysReqSeqRef.current) return;
+        handleApiError(refreshErr, 'Đã duyệt khảo sát nhưng chưa tải lại được hàng chờ.');
+      }
     } catch (err) {
+      if (seq !== surveysReqSeqRef.current) return;
       handleApiError(err, 'Không thể phê duyệt khảo sát.');
     } finally {
-      setLoading(false);
+      if (seq === surveysReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -371,18 +387,29 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       setErrorMessage('Lý do từ chối khảo sát phải từ 10 đến 500 ký tự.');
       return;
     }
+    const seq = ++surveysReqSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       await rejectAdminSurvey(item.id, { reason });
+      if (seq !== surveysReqSeqRef.current) return;
       setStatusMessage(`Đã từ chối khảo sát #${item.id} và lưu lý do phản hồi.`);
       setRejectReasonBySurvey((prev) => ({ ...prev, [item.id]: '' }));
-      await loadModerationSurveys(surveysPage, surveyStatusFilter, surveySearch);
+      const nextPage = moderationSurveys.length === 1 && surveysPage > 0 ? surveysPage - 1 : surveysPage;
+      try {
+        await loadModerationSurveys(nextPage, surveyStatusFilter, surveySearch);
+      } catch (refreshErr) {
+        if (seq !== surveysReqSeqRef.current) return;
+        handleApiError(refreshErr, 'Đã từ chối khảo sát nhưng chưa tải lại được hàng chờ.');
+      }
     } catch (err) {
+      if (seq !== surveysReqSeqRef.current) return;
       handleApiError(err, 'Không thể từ chối khảo sát.');
     } finally {
-      setLoading(false);
+      if (seq === surveysReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -1170,7 +1197,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {ledgerJournals.map((j) => {
-                    const reversible = j.reversesJournalId === null && j.reversedByJournalId === null;
+                    const isSurveyHold =
+                      j.eventType === 'HOLD_BUDGET' && j.entries.some((e) => e.surveyId !== null);
+                    const reversible =
+                      !isSurveyHold && j.reversesJournalId === null && j.reversedByJournalId === null;
                     return (
                       <tr key={j.id}>
                         <td className="px-3 py-2 align-top">
@@ -1205,6 +1235,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                           ) : j.reversedByJournalId !== null ? (
                             <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
                               Đã bù #{j.reversedByJournalId}
+                            </span>
+                          ) : isSurveyHold ? (
+                            <span className="inline-block rounded bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 max-w-36">
+                              Gắn khảo sát — chỉ giải phóng qua luồng hủy/đóng khảo sát
                             </span>
                           ) : reversible ? (
                             <div className="flex flex-col gap-1.5 min-w-36">
@@ -1299,6 +1333,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
               >
                 <input
                   type="text"
+                  aria-label="Tìm kiếm khảo sát trong hàng chờ duyệt"
                   value={surveySearch}
                   onChange={(e) => setSurveySearch(e.target.value)}
                   placeholder="Tìm theo tiêu đề, email người đăng hoặc URL..."
@@ -1404,6 +1439,8 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                             <div className="space-y-2">
                               <input
                                 type="text"
+                                maxLength={500}
+                                aria-label={`Ghi chú phê duyệt cho khảo sát #${item.id}`}
                                 placeholder="Ghi chú phê duyệt (tùy chọn)"
                                 value={approveNoteBySurvey[item.id] || ''}
                                 onChange={(e) =>
@@ -1424,6 +1461,8 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                             <div className="space-y-2">
                               <input
                                 type="text"
+                                maxLength={500}
+                                aria-label={`Lý do từ chối khảo sát #${item.id}`}
                                 placeholder="Lý do từ chối bắt buộc (10–500 ký tự)"
                                 value={rejectReasonBySurvey[item.id] || ''}
                                 onChange={(e) =>
@@ -1468,7 +1507,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                   <button
                     type="button"
                     disabled={loading || surveysPage <= 0}
-                    onClick={() => void loadModerationSurveys(surveysPage - 1)}
+                    onClick={() => void loadModerationSurveys(surveysPage - 1, surveyStatusFilter, surveySearch)}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
                   >
                     Trước
@@ -1476,7 +1515,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                   <button
                     type="button"
                     disabled={loading || surveysPage + 1 >= surveysTotalPages}
-                    onClick={() => void loadModerationSurveys(surveysPage + 1)}
+                    onClick={() => void loadModerationSurveys(surveysPage + 1, surveyStatusFilter, surveySearch)}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50"
                   >
                     Sau

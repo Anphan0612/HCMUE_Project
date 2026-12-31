@@ -32,16 +32,22 @@ ALTER TABLE surveys
         approved_at IS NULL
         OR (
             approved_by IS NOT NULL
+            AND approved_by <> creator_id
+            AND approval_idempotency_key IS NOT NULL
             AND approval_hold_id IS NOT NULL
             AND approval_journal_id IS NOT NULL
             AND rejected_at IS NULL
+            AND status NOT IN ('DRAFT', 'PENDING_APPROVAL', 'REJECTED')
         )
     ),
     ADD CONSTRAINT chk_surveys_rejection_consistency CHECK (
         rejected_at IS NULL
         OR (
-            rejected_by IS NOT NULL
+            status = 'REJECTED'
+            AND rejected_by IS NOT NULL
+            AND rejected_by <> creator_id
             AND rejection_reason IS NOT NULL
+            AND char_length(btrim(rejection_reason)) >= 10
             AND approved_at IS NULL
         )
     ),
@@ -50,7 +56,9 @@ ALTER TABLE surveys
         OR (
             rejected_at IS NOT NULL
             AND rejected_by IS NOT NULL
+            AND rejected_by <> creator_id
             AND rejection_reason IS NOT NULL
+            AND char_length(btrim(rejection_reason)) >= 10
         )
     );
 
@@ -59,8 +67,10 @@ CREATE OR REPLACE FUNCTION prevent_survey_moderation_mutation()
 RETURNS TRIGGER AS $$
 BEGIN
     IF OLD.approved_at IS NOT NULL AND (
-        NEW.approved_at IS DISTINCT FROM OLD.approved_at
+        NEW.status IN ('DRAFT', 'PENDING_APPROVAL', 'REJECTED')
+        OR NEW.approved_at IS DISTINCT FROM OLD.approved_at
         OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+        OR NEW.approval_note IS DISTINCT FROM OLD.approval_note
         OR NEW.approval_hold_id IS DISTINCT FROM OLD.approval_hold_id
         OR NEW.approval_journal_id IS DISTINCT FROM OLD.approval_journal_id
         OR NEW.approval_idempotency_key IS DISTINCT FROM OLD.approval_idempotency_key

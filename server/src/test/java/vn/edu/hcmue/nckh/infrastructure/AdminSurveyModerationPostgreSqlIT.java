@@ -450,9 +450,35 @@ class AdminSurveyModerationPostgreSqlIT {
         assertThat(approveMeta).hasSize(1);
         assertThat(approveMeta.get(0)).doesNotContain("SECRET-MOD-999");
 
-        // V10 trigger blocks mutating approval decision fields
+        // S304-F1: Cannot reverse HOLD_BUDGET journal while linked survey is ACTIVE
+        mvc.perform(post("/api/admin/ledger/journals/" + journalId + "/reverse")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Attempt to reverse active survey hold\",\"idempotencyKey\":\"rev-active-hold-1\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_ACTIVE_HOLD_NOT_REVERSIBLE"));
+
+        assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ?", Long.class, creator.getId()))
+                .isEqualTo(100_000L);
+        assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ?", Long.class, creator.getId()))
+                .isEqualTo(50_000L);
+        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE id = ?", String.class, holdId))
+                .isEqualTo("ACTIVE");
+
+        // V10 trigger blocks mutating approval decision fields and reverting ACTIVE -> PENDING_APPROVAL
         assertThatThrownBy(() -> jdbc.update(
                 "UPDATE surveys SET approval_hold_id = NULL WHERE id = ?",
+                survey1Id
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_MODERATION_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET approval_note = 'Tampered note' WHERE id = ?",
+                survey1Id
+        )).isInstanceOf(UncategorizedSQLException.class)
+                .hasMessageContaining("SURVEY_MODERATION_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE surveys SET status = 'PENDING_APPROVAL' WHERE id = ?",
                 survey1Id
         )).isInstanceOf(UncategorizedSQLException.class)
                 .hasMessageContaining("SURVEY_MODERATION_IMMUTABLE");
@@ -465,6 +491,32 @@ class AdminSurveyModerationPostgreSqlIT {
                 "https://forms.office.com/r/RaceTest1",
                 Instant.now().plus(Duration.ofDays(10))
         );
+
+        // S304-F2: Student attempting to poison reserved system idempotency key via withdraw is blocked
+        for (String poisonedKey : List.of("survey-approval-hold:" + survey2Id, "sys:survey-approval-hold:" + survey2Id)) {
+            mvc.perform(post("/api/wallet/" + creator.getId() + "/withdraw")
+                            .cookie(xsrf, creatorSession)
+                            .header("X-XSRF-TOKEN", xsrf.getValue())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "amountVnd": 30000,
+                                      "bankInfo": "VCB 1234567890",
+                                      "idempotencyKey": "%s"
+                                    }
+                                    """.formatted(poisonedKey)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errorCode").value("RESERVED_IDEMPOTENCY_KEY"));
+        }
+
+        // S304-F4: Reusing approval idempotencyKey from survey #1 on survey #2 -> 409 IDEMPOTENCY_CONFLICT
+        mvc.perform(post("/api/admin/surveys/" + survey2Id + "/approve")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"approve-s1-key\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("IDEMPOTENCY_CONFLICT"));
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CyclicBarrier barrier = new CyclicBarrier(2);
         CountDownLatch done = new CountDownLatch(2);
@@ -555,6 +607,14 @@ class AdminSurveyModerationPostgreSqlIT {
                 .isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ledger_journals WHERE event_type = 'HOLD_BUDGET'", Integer.class))
                 .isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM transactions WHERE type = 'HOLD_BUDGET'", Integer.class))
+                .isZero();
+        List<String> failedMeta = jdbc.queryForList(
+                "SELECT metadata_json FROM audit_logs WHERE action = 'SURVEY_APPROVAL_FAILED'",
+                String.class
+        );
+        assertThat(failedMeta).hasSize(1);
+        assertThat(failedMeta.get(0)).doesNotContain("SECRET-MOD-999");
     }
 
     @Test
@@ -574,7 +634,7 @@ class AdminSurveyModerationPostgreSqlIT {
                 Instant.now().plus(Duration.ofDays(5))
         );
 
-        // Blank / short reason rejected
+        // Blank / short / whitespace-only reason rejected
         mvc.perform(post("/api/admin/surveys/" + surveyId + "/reject")
                         .cookie(xsrf, adminSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -582,8 +642,23 @@ class AdminSurveyModerationPostgreSqlIT {
                         .content("{\"reason\":\"qua ngan\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+        mvc.perform(post("/api/admin/surveys/" + surveyId + "/reject")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"               \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
 
-        // Valid rejection -> REJECTED, wallet untouched (J0), audit SURVEY_REJECTED
+        // Invalid status filter rejected & LIKE wildcard search escaped
+        mvc.perform(get("/api/admin/surveys?status=NO_SUCH_STATUS").cookie(adminSession))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+        mvc.perform(get("/api/admin/surveys?status=PENDING_APPROVAL&search=%25_").cookie(adminSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+
+        // Valid rejection -> REJECTED, wallet untouched (J0), audit SURVEY_REJECTED (omits secretCompletionCode)
         mvc.perform(post("/api/admin/surveys/" + surveyId + "/reject")
                         .cookie(xsrf, adminSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -595,8 +670,21 @@ class AdminSurveyModerationPostgreSqlIT {
 
         assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ?", Long.class, creator.getId()))
                 .isEqualTo(100_000L);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_logs WHERE action = 'SURVEY_REJECTED'", Integer.class))
-                .isEqualTo(1);
+        List<String> rejectMeta = jdbc.queryForList(
+                "SELECT metadata_json FROM audit_logs WHERE action = 'SURVEY_REJECTED'",
+                String.class
+        );
+        assertThat(rejectMeta).hasSize(1);
+        assertThat(rejectMeta.get(0)).doesNotContain("SECRET-MOD-999");
+
+        // Rejecting already-rejected survey returns 409
+        mvc.perform(post("/api/admin/surveys/" + surveyId + "/reject")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Thu tu choi lai lan thu hai\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_PENDING_APPROVAL"));
 
         // Terminal trigger blocks reopening rejected survey
         assertThatThrownBy(() -> jdbc.update(
