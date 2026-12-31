@@ -135,7 +135,7 @@ Sổ cái sử dụng bút toán kép bằng **số nguyên VND (`BIGINT`/`long`
 
 ## 8. Hợp đồng Bản nháp, Báo giá & Gửi duyệt khảo sát (S3-03)
 
-Khảo sát mới **luôn bắt đầu ở `DRAFT`** (`J0`: chưa công khai và **chưa tạm giữ tiền ví**). Việc tạm giữ ngân sách nguyên tử + chuyển `ACTIVE` thuộc quyền duyệt độc lập của Admin ở `S3-04`. Trigger PostgreSQL `trg_surveys_immutable_pricing_after_draft` khóa bất biến toàn bộ 9 cột snapshot giá + `duration_minutes`/`target_responses` ngay khi khảo sát rời `DRAFT` (`SURVEY_PRICING_IMMUTABLE`).
+Khảo sát mới **luôn bắt đầu ở `DRAFT`** (`J0`: chưa công khai và **chưa tạm giữ tiền ví**). Việc tạm giữ ngân sách nguyên tử + chuyển `ACTIVE` thuộc quyền duyệt độc lập của Admin ở `S3-04` (§9). Trigger PostgreSQL `trg_surveys_immutable_pricing_after_draft` khóa `creator_id`, chặn quay ngược về `DRAFT`, và khóa bất biến 9 cột snapshot giá, `duration_minutes`, `target_responses`, `external_form_url`, `research_purpose`, `consent_text`, `submitted_at`, `quote_confirmed_at`, và `quote_confirmed_budget_vnd` ngay khi khảo sát rời `DRAFT` (`SURVEY_PRICING_IMMUTABLE`).
 
 | Method & Path | Quyền yêu cầu | Mô tả |
 |---|---|---|
@@ -151,3 +151,15 @@ Khảo sát mới **luôn bắt đầu ở `DRAFT`** (`J0`: chưa công khai và
   - `externalFormUrl`: bắt buộc `https://`, độ dài `<= 1000`, cấm khoảng trắng/ký tự điều khiển, cấm `user:pass@`, chỉ cho phép cổng mặc định `443`, cấm `localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`, cấm địa chỉ IPv4/IPv6/số nguyên, yêu cầu nhãn DNS hợp lệ và TLD chữ cái.
   - `durationMinutes`: `1..20`; `targetResponses`: `10..100000`; `targetAcademicYear`: `1..6`; `deadlineAt`: sau hiện tại tối thiểu `1 giờ` và tối đa `180 ngày`.
 - **Mã lỗi chính:** `INVALID_EXTERNAL_FORM_URL` (`400`), `INVALID_SURVEY_TITLE` (`400`), `INVALID_SURVEY_DESCRIPTION` (`400`), `MISSING_RESEARCH_PURPOSE` (`400`), `MISSING_CONSENT_TEXT` (`400`), `CONSENT_CONFIRMATION_REQUIRED` (`400`), `INVALID_TARGET_FIELD` (`400`), `INVALID_TARGET_ACADEMIC_YEAR` (`400`), `INVALID_TARGET_BATCH` (`400`), `INVALID_COMPLETION_CODE_FORMAT` (`400`), `INVALID_DEADLINE` (`400`), `DURATION_NOT_SUPPORTED` (`400`), `INVALID_TARGET_RESPONSES` (`400`), `TARGET_RESPONSES_EXCEEDS_LIMIT` (`400`), `QUOTE_CHANGED` (`409`), `SURVEY_NOT_EDITABLE` (`409`), `SURVEY_NOT_DRAFT` (`409`), `SURVEY_CANNOT_BE_CANCELLED` (`409`), `GROUP_NOT_FOUND` (`404`).
+
+## 9. Hợp đồng Kiểm duyệt Admin & Tạm giữ ngân sách nguyên tử (S3-04)
+
+Toàn bộ API `/api/admin/surveys/**` yêu cầu `ROLE_ADMIN` đã qua MFA (`403 MFA_REQUIRED` nếu pending, `403 ACCESS_DENIED` với sinh viên) và CSRF token hợp lệ cho mọi mutation. Quyết định duyệt/từ chối được khóa bất biến ở tầng DB bởi trigger `trg_surveys_immutable_moderation_decision` (`SURVEY_MODERATION_IMMUTABLE`) và partial unique index `uk_wallet_holds_active_survey` chống giữ tiền 2 lần.
+
+| Method & Path | Quyền yêu cầu | Mô tả |
+|---|---|---|
+| `GET /api/admin/surveys` | `ROLE_ADMIN` (đã qua MFA) | Hàng chờ kiểm duyệt phân trang (`size <= 100`, `status` mặc định `PENDING_APPROVAL`, hỗ trợ `search` escape LIKE). Kèm số dư ví khả dụng (`SIMULATED`), cờ `knownFormProvider`/`punycodeHost`, **không trả `secretCompletionCode`**. |
+| `POST /api/admin/surveys/{id}/approve` | `ROLE_ADMIN` (đã qua MFA, CSRF) | Body `{ idempotencyKey, note? }`. Chặn tự duyệt (`403 CANNOT_MODERATE_OWN_SURVEY`), quá hạn (`409 SURVEY_DEADLINE_PASSED`). Trong **1 transaction nguyên tử**: khóa `surveys FOR UPDATE` → `LedgerService.holdBudgetForSurveyApproval(...)` (`DEBIT creator_available` / `CREDIT survey_free`, business key `survey-approval-hold:<id>`) → `PENDING_APPROVAL -> ACTIVE` → ghi `SURVEY_APPROVED`. Thiếu tiền (`400 INSUFFICIENT_FUNDS`) hoặc lỗi bất kỳ đều rollback toàn bộ ví/hold/journal/status và ghi riêng `SURVEY_APPROVAL_FAILED` (`REQUIRES_NEW`). Duyệt lặp cùng key/admin trả idempotent `200`; khác key/đồng thời trả `409 SURVEY_NOT_PENDING_APPROVAL`. |
+| `POST /api/admin/surveys/{id}/reject` | `ROLE_ADMIN` (đã qua MFA, CSRF) | Body `{ reason }` (bắt buộc `10..500` ký tự). Chặn tự từ chối (`403 CANNOT_MODERATE_OWN_SURVEY`), chỉ từ `PENDING_APPROVAL`, chuyển `REJECTED` (`J0`, không chạm ví) và ghi `SURVEY_REJECTED`. |
+
+- **Mã lỗi chính:** `CANNOT_MODERATE_OWN_SURVEY` (`403`), `SURVEY_NOT_PENDING_APPROVAL` (`409`), `SURVEY_DEADLINE_PASSED` (`409`), `INVALID_SURVEY_QUOTE_STATE` (`409`), `INSUFFICIENT_FUNDS` (`400`), `IDEMPOTENCY_CONFLICT` (`409`), `VALIDATION_ERROR` (`400`).

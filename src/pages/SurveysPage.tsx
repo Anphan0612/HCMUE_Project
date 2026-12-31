@@ -108,6 +108,8 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     const wasAdmin = sessionUser?.role === 'ADMIN';
     setActiveSurveyToFill(null);
     setMySurveys([]);
+    setMySurveysNotice(null);
+    setMySurveysError(null);
     setDraftModalSurvey(null);
     setShowCreateModal(false);
     if (onSessionExpired) {
@@ -152,6 +154,8 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     if (!isAuthenticated) {
       setActiveSurveyToFill(null);
       setMySurveys([]);
+      setMySurveysNotice(null);
+      setMySurveysError(null);
       setDraftModalSurvey(null);
       if (showCreateModal) {
         setShowCreateModal(false);
@@ -452,6 +456,16 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                           <ExternalLink className="w-3 h-3" aria-hidden="true" />
                         </a>
                       </div>
+                      {item.status === 'ACTIVE' && item.approvalHoldId != null && (
+                        <p className="text-[11px] font-medium text-emerald-800">
+                          Đã được duyệt và tạm giữ ngân sách (Hold #{item.approvalHoldId}).
+                        </p>
+                      )}
+                      {item.status === 'REJECTED' && item.rejectionReason && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-900">
+                          <strong>Lý do từ chối:</strong> {item.rejectionReason}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">

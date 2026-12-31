@@ -467,6 +467,148 @@ public class LedgerService {
         return loadJournalById(journalId);
     }
 
+    /**
+     * Atomically holds survey budget from creator's available balance into survey_free
+     * during independent Admin approval (S3-04).
+     * Participates strictly in the caller's transaction (no REQUIRES_NEW) so any failure
+     * after this call rolls back wallet, hold, journal, and transaction projection together.
+     */
+    @Transactional
+    public SurveyBudgetHoldResult holdBudgetForSurveyApproval(
+            long creatorId,
+            long actorAdminId,
+            long amountVnd,
+            long surveyId,
+            String surveyTitle,
+            String businessIdempotencyKey
+    ) {
+        if (amountVnd <= 0L) {
+            throw new BusinessException("Số tiền tạm giữ phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        assertSimulatedBookOnly(releaseMode);
+        assertSimulatedBookOnly(BOOK_SIMULATED);
+
+        String normalizedKey = requireIdempotencyKey(businessIdempotencyKey);
+        String fingerprint = sha256Hex(EVENT_HOLD_BUDGET + "|" + creatorId + "|" + amountVnd + "|" + surveyId);
+
+        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + normalizedKey);
+        LedgerJournalResponse existing = findJournalByIdempotency(BOOK_SIMULATED, normalizedKey, fingerprint);
+        if (existing != null) {
+            return jdbcTemplate.queryForObject(
+                    """
+                    SELECT h.id, h.journal_id, h.reference_code, h.amount_vnd, w.available_balance
+                    FROM wallet_holds h
+                    JOIN wallets w ON w.id = h.wallet_id
+                    WHERE h.journal_id = ?
+                    """,
+                    (rs, rowNum) -> new SurveyBudgetHoldResult(
+                            rs.getLong("id"),
+                            rs.getLong("journal_id"),
+                            rs.getString("reference_code"),
+                            rs.getLong("amount_vnd"),
+                            rs.getLong("available_balance")
+                    ),
+                    existing.id()
+            );
+        }
+
+        ensureWalletRowExists(creatorId);
+        WalletRow wallet = lockWalletByUserId(creatorId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
+        if (wallet.availableBalance() < amountVnd) {
+            throw new BusinessException(
+                    "Số dư khả dụng của người đăng không đủ để duyệt khảo sát. Cần: "
+                            + amountVnd + "đ, hiện có: " + wallet.availableBalance() + "đ.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_FUNDS"
+            );
+        }
+
+        final long newAvailable;
+        final long newPending;
+        try {
+            newAvailable = Math.subtractExact(wallet.availableBalance(), amountVnd);
+            newPending = Math.addExact(wallet.pendingBalance(), amountVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Số dư tạm giữ vượt quá giới hạn tính toán hợp lệ.", HttpStatus.BAD_REQUEST, "AMOUNT_OVERFLOW");
+        }
+
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallets
+                SET available_balance = available_balance - ?,
+                    pending_balance = pending_balance + ?,
+                    version = version + 1,
+                    updated_at = clock_timestamp()
+                WHERE id = ? AND available_balance >= ?
+                """,
+                amountVnd,
+                amountVnd,
+                wallet.id(),
+                amountVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException(
+                    "Số dư khả dụng của người đăng không đủ để tạm giữ ngân sách.",
+                    HttpStatus.BAD_REQUEST,
+                    "INSUFFICIENT_FUNDS"
+            );
+        }
+
+        String referenceCode = generateReferenceCode("HOLD");
+        String description = truncate("Tạm giữ ngân sách khi duyệt khảo sát #" + surveyId + ": " + (surveyTitle == null ? "" : surveyTitle), MAX_REASON_LENGTH);
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_CREATOR_AVAILABLE, DIRECTION_DEBIT, amountVnd, newAvailable, surveyId),
+                new LedgerEntrySpec(wallet.id(), ACCOUNT_SURVEY_FREE, DIRECTION_CREDIT, amountVnd, newPending, surveyId)
+        );
+        long journalId = postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_HOLD_BUDGET,
+                referenceCode,
+                normalizedKey,
+                fingerprint,
+                null,
+                actorAdminId,
+                description,
+                entries
+        );
+
+        Long holdId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO wallet_holds (
+                    book_code, wallet_id, survey_id, journal_id,
+                    reference_code, idempotency_key, amount_vnd, remaining_vnd, status,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', clock_timestamp(), clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                BOOK_SIMULATED,
+                wallet.id(),
+                surveyId,
+                journalId,
+                referenceCode,
+                normalizedKey,
+                amountVnd,
+                amountVnd
+        );
+        if (holdId == null) {
+            throw new IllegalStateException("Failed to create wallet hold for survey approval");
+        }
+
+        insertTransactionProjection(
+                wallet.id(),
+                EVENT_HOLD_BUDGET,
+                amountVnd,
+                newAvailable,
+                referenceCode,
+                description
+        );
+
+        return new SurveyBudgetHoldResult(holdId, journalId, referenceCode, amountVnd, newAvailable);
+    }
+
     @Transactional
     public LedgerJournalResponse rewardStudent(long studentId, long rewardAmountVnd, Long surveyId, String surveyTitle) {
         if (rewardAmountVnd <= 0L) {
