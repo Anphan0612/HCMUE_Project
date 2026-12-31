@@ -19,7 +19,12 @@ public record SurveyResponse(
         Integer currentResponses,
         Long pricePerResponse,
         Long rewardPerResponse,
+        Long platformFeePerResponse,
         Long totalBudget,
+        String pricingTier,
+        Integer pricingConfigVersion,
+        Integer rewardRateBpsSnapshot,
+        Instant pricingSnapshotAt,
         String status,
         String targetFaculty,
         Integer targetBatch,
@@ -29,6 +34,9 @@ public record SurveyResponse(
         Instant updatedAt
 ) {
     public static SurveyResponse from(Survey survey, boolean includeSecretCode) {
+        Long platformFee = survey.getPlatformFeePerResponse() != null
+                ? survey.getPlatformFeePerResponse()
+                : Math.subtractExact(survey.getPricePerResponse(), survey.getRewardPerResponse());
         return new SurveyResponse(
                 survey.getId(),
                 survey.getCreatorId(),
@@ -40,7 +48,12 @@ public record SurveyResponse(
                 survey.getCurrentResponses(),
                 survey.getPricePerResponse(),
                 survey.getRewardPerResponse(),
+                platformFee,
                 survey.getTotalBudget(),
+                survey.getPricingTier(),
+                survey.getPricingConfigVersion(),
+                survey.getRewardRateBpsSnapshot(),
+                survey.getPricingSnapshotAt(),
                 survey.getStatus(),
                 survey.getTargetFaculty(),
                 survey.getTargetBatch(),

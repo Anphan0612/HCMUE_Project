@@ -58,6 +58,44 @@ export interface PagedResult<T> {
   totalPages: number;
 }
 
+export interface PricingConfigData {
+  id: number;
+  version: number;
+  active: boolean;
+  currencyCode: string;
+  roundingMode: string;
+  releaseMode: string;
+  maxSupportedDurationMinutes: number;
+  tierSMaxMinutes: number;
+  tierMMaxMinutes: number;
+  tierLMaxMinutes: number;
+  priceSVnd: number;
+  priceMVnd: number;
+  priceLVnd: number;
+  rewardRateBps: number;
+  tierSRewardVnd: number;
+  tierSPlatformFeeVnd: number;
+  tierMRewardVnd: number;
+  tierMPlatformFeeVnd: number;
+  tierLRewardVnd: number;
+  tierLPlatformFeeVnd: number;
+  changeReason: string;
+  createdBy: number | null;
+  createdByEmail: string | null;
+  createdAt: string | null;
+}
+
+export interface UpdatePricingConfigPayload {
+  priceSVnd: number;
+  priceMVnd: number;
+  priceLVnd: number;
+  rewardRateBps: number;
+  tierSMaxMinutes?: number;
+  tierMMaxMinutes?: number;
+  tierLMaxMinutes?: number;
+  reason: string;
+}
+
 export async function adminPasswordLogin(email: string, password: string): Promise<{
   data: AuthSessionUser;
   message: string;
@@ -162,4 +200,36 @@ export async function fetchAdminAuditLogs(params: {
   });
   const envelope = await parseJsonEnvelope<PagedResult<AuditLogEntry>>(response);
   return envelope.data as PagedResult<AuditLogEntry>;
+}
+
+export async function fetchAdminPricing(): Promise<PricingConfigData> {
+  const response = await fetch('/api/admin/pricing', {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PricingConfigData>(response);
+  return envelope.data as PricingConfigData;
+}
+
+export async function updateAdminPricing(
+  payload: UpdatePricingConfigPayload
+): Promise<{ data: PricingConfigData; message: string }> {
+  const envelope = await requestWithCsrf<PricingConfigData>('PUT', '/api/admin/pricing', payload);
+  return { data: envelope.data as PricingConfigData, message: envelope.message };
+}
+
+export async function fetchAdminPricingHistory(params: {
+  page?: number;
+  size?: number;
+} = {}): Promise<PagedResult<PricingConfigData>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+
+  const response = await fetch(`/api/admin/pricing/history?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<PricingConfigData>>(response);
+  return envelope.data as PagedResult<PricingConfigData>;
 }

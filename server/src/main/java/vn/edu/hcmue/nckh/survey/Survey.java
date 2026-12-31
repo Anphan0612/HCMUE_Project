@@ -33,14 +33,32 @@ public class Survey {
     @Column(nullable = false)
     private Integer currentResponses = 0;
 
-    @Column(nullable = false)
+    @Column(nullable = false, updatable = false)
     private Long pricePerResponse; // P
 
-    @Column(nullable = false)
-    private Long rewardPerResponse; // R (mặc định 60% P)
+    @Column(nullable = false, updatable = false)
+    private Long rewardPerResponse; // R
 
-    @Column(nullable = false)
+    @Column(name = "platform_fee_per_response", updatable = false)
+    private Long platformFeePerResponse; // F = P - R
+
+    @Column(nullable = false, updatable = false)
     private Long totalBudget;
+
+    @Column(name = "pricing_config_id", updatable = false)
+    private Long pricingConfigId;
+
+    @Column(name = "pricing_config_version", updatable = false)
+    private Integer pricingConfigVersion;
+
+    @Column(name = "pricing_tier", length = 8, updatable = false)
+    private String pricingTier;
+
+    @Column(name = "reward_rate_bps_snapshot", updatable = false)
+    private Integer rewardRateBpsSnapshot;
+
+    @Column(name = "pricing_snapshot_at", updatable = false)
+    private Instant pricingSnapshotAt;
 
     @Column(nullable = false)
     private String status = "ACTIVE"; // ACTIVE, PAUSED, COMPLETED, CLOSED
@@ -78,8 +96,20 @@ public class Survey {
     public void setPricePerResponse(Long pricePerResponse) { this.pricePerResponse = pricePerResponse; }
     public Long getRewardPerResponse() { return rewardPerResponse; }
     public void setRewardPerResponse(Long rewardPerResponse) { this.rewardPerResponse = rewardPerResponse; }
+    public Long getPlatformFeePerResponse() { return platformFeePerResponse; }
+    public void setPlatformFeePerResponse(Long platformFeePerResponse) { this.platformFeePerResponse = platformFeePerResponse; }
     public Long getTotalBudget() { return totalBudget; }
     public void setTotalBudget(Long totalBudget) { this.totalBudget = totalBudget; }
+    public Long getPricingConfigId() { return pricingConfigId; }
+    public void setPricingConfigId(Long pricingConfigId) { this.pricingConfigId = pricingConfigId; }
+    public Integer getPricingConfigVersion() { return pricingConfigVersion; }
+    public void setPricingConfigVersion(Integer pricingConfigVersion) { this.pricingConfigVersion = pricingConfigVersion; }
+    public String getPricingTier() { return pricingTier; }
+    public void setPricingTier(String pricingTier) { this.pricingTier = pricingTier; }
+    public Integer getRewardRateBpsSnapshot() { return rewardRateBpsSnapshot; }
+    public void setRewardRateBpsSnapshot(Integer rewardRateBpsSnapshot) { this.rewardRateBpsSnapshot = rewardRateBpsSnapshot; }
+    public Instant getPricingSnapshotAt() { return pricingSnapshotAt; }
+    public void setPricingSnapshotAt(Instant pricingSnapshotAt) { this.pricingSnapshotAt = pricingSnapshotAt; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
     public String getTargetFaculty() { return targetFaculty; }
