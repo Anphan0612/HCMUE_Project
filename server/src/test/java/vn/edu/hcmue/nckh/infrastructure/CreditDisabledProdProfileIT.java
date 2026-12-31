@@ -42,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.wallet.release-mode=SIMULATED",
         "app.wallet.test-credit-enabled=false"
 })
-class TestCreditDisabledProdProfileIT {
+class CreditDisabledProdProfileIT {
 
     private static final String ADMIN_EMAIL = "prod-guard-admin@example.invalid";
     private static final String ADMIN_PASSWORD = "ProdGuardPassword#2026!";
