@@ -227,11 +227,12 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
             Integer targetYear,
             Integer targetBatch,
             Instant deadlineAt,
-            Instant approvedAt,
+            Instant createdAt,
             String secretCode
     ) {
         long platformFee = pricePerResponse - rewardPerResponse;
         long totalBudget = pricePerResponse * targetResponses;
+        Timestamp createdTs = createdAt == null ? Timestamp.from(Instant.now()) : Timestamp.from(createdAt);
         return jdbc.queryForObject(
                 """
                 INSERT INTO surveys (
@@ -240,12 +241,12 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                     price_per_response, reward_per_response, platform_fee_per_response, total_budget,
                     pricing_tier, pricing_config_version, reward_rate_bps_snapshot,
                     status, target_faculty, target_major, target_academic_year, target_batch,
-                    deadline_at, approved_at, secret_completion_code, created_at, updated_at
+                    deadline_at, secret_completion_code, created_at, updated_at
                 )
                 VALUES (?, ?, ?, 'Mo ta ngan', ?, ?, 'https://forms.example.invalid/s', ?, ?, ?,
                         ?, ?, ?, ?, ?, 1, 7000,
                         ?, ?, ?, ?, ?,
-                        ?, ?, ?, clock_timestamp(), clock_timestamp())
+                        ?, ?, ?, ?)
                 RETURNING id
                 """,
                 Long.class,
@@ -268,8 +269,9 @@ class SurveyCatalogAndCreatorDashboardPostgreSqlIT {
                 targetYear,
                 targetBatch,
                 deadlineAt == null ? null : Timestamp.from(deadlineAt),
-                approvedAt == null ? null : Timestamp.from(approvedAt),
-                secretCode
+                secretCode,
+                createdTs,
+                createdTs
         );
     }
 
