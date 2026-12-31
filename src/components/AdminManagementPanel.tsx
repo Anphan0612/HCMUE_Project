@@ -101,6 +101,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const [creditReason, setCreditReason] = useState('');
   const [creditIdempotencyKey, setCreditIdempotencyKey] = useState(() => generateIdempotencyKey('sim-credit'));
   const [reverseReasonByJournal, setReverseReasonByJournal] = useState<Record<number, string>>({});
+  const [reverseKeyByJournal, setReverseKeyByJournal] = useState<Record<number, string>>({});
   const [activePricing, setActivePricing] = useState<PricingConfigData | null>(null);
   const [pricingHistory, setPricingHistory] = useState<PricingConfigData[]>([]);
   const [pricingPage, setPricingPage] = useState(0);
@@ -118,31 +119,36 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (isOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!isOpen && dialog.open) {
-      dialog.close();
-    }
-  }, [isOpen]);
-
   const resetTransientState = useCallback(() => {
     pricingReqSeqRef.current += 1;
     ledgerReqSeqRef.current += 1;
+    setLoading(false);
     setNewRecoveryCodes([]);
     setErrorMessage(null);
     setStatusMessage(null);
     setPricingReason('');
     setCreditReason('');
     setReverseReasonByJournal({});
+    setReverseKeyByJournal({});
   }, []);
 
   const handleClose = useCallback(() => {
     resetTransientState();
     onClose();
   }, [onClose, resetTransientState]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (isOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!isOpen) {
+      if (dialog.open) {
+        dialog.close();
+      }
+      resetTransientState();
+    }
+  }, [isOpen, resetTransientState]);
 
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
@@ -157,8 +163,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
           onMfaOrSessionLost('mfa-required');
           return;
         }
+        setStatusMessage(null);
         setErrorMessage(err.message);
       } else {
+        setStatusMessage(null);
         setErrorMessage(fallback);
       }
     },
@@ -168,6 +176,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const handleTabChange = (nextTab: Tab) => {
     pricingReqSeqRef.current += 1;
     ledgerReqSeqRef.current += 1;
+    setLoading(false);
     setNewRecoveryCodes([]);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -288,8 +297,8 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     const trimmedReason = creditReason.trim();
     const trimmedKey = creditIdempotencyKey.trim();
 
-    if (parsedUserId === null || parsedUserId < BigInt(1)) {
-      setErrorMessage('Mã người dùng (userId) phải là số nguyên dương.');
+    if (parsedUserId === null || parsedUserId < BigInt(1) || parsedUserId > BigInt(Number.MAX_SAFE_INTEGER)) {
+      setErrorMessage('Mã người dùng (userId) phải là số nguyên dương hợp lệ.');
       return;
     }
     if (parsedAmount === null || parsedAmount < BigInt(1) || parsedAmount > MAX_TEST_CREDIT_VND) {
@@ -351,6 +360,12 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       return;
     }
 
+    const existingKey = reverseKeyByJournal[journal.id];
+    const idempotencyKey = existingKey || generateIdempotencyKey(`rev-${journal.id}`);
+    if (!existingKey) {
+      setReverseKeyByJournal((prev) => ({ ...prev, [journal.id]: idempotencyKey }));
+    }
+
     const seq = ++ledgerReqSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
@@ -358,10 +373,15 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     try {
       const result = await reverseAdminLedgerJournal(journal.id, {
         reason,
-        idempotencyKey: generateIdempotencyKey(`rev-${journal.id}`),
+        idempotencyKey,
       });
       if (seq !== ledgerReqSeqRef.current) return;
       setReverseReasonByJournal((prev) => ({ ...prev, [journal.id]: '' }));
+      setReverseKeyByJournal((prev) => {
+        const next = { ...prev };
+        delete next[journal.id];
+        return next;
+      });
       setStatusMessage(`${result.message} Mã bút toán bù: ${result.data.referenceCode}.`);
       try {
         const refreshed = await fetchAdminLedgerJournals({ page: ledgerPage, size: 10 });
@@ -1006,7 +1026,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
               <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
                 <div className="flex-1">
                   <label htmlFor={creditReasonInputId} className="block font-semibold text-slate-700 mb-1">
-                    Lý do cấp số dư (bắt buộc, lưu audit log)
+                    Lý do cấp số dư (bắt buộc, lưu audit log &amp; hiển thị trong lịch sử ví người nhận)
                   </label>
                   <input
                     id={creditReasonInputId}

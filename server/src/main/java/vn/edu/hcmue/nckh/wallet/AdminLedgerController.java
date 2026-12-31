@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
 import vn.edu.hcmue.nckh.auth.ClientIpResolver;
+import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.wallet.dto.AdminTestCreditRequest;
@@ -59,8 +60,10 @@ public class AdminLedgerController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String eventType,
-            @RequestParam(required = false) String referenceCode
+            @RequestParam(required = false) String referenceCode,
+            @AuthenticationPrincipal User currentUser
     ) {
+        PrincipalAssertions.requireAdmin(currentUser);
         return ResponseEntity.ok(ApiResponse.ok(
                 ledgerService.listJournals(page, size, userId, eventType, referenceCode)
         ));

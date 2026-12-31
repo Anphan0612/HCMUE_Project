@@ -273,6 +273,33 @@ class ImmutableLedgerPostgreSqlIT {
 
         assertThatThrownBy(() -> jdbc.update("UPDATE wallets SET available_balance = -1 WHERE user_id = ?", student.getId()))
                 .isInstanceOf(DataIntegrityViolationException.class);
+
+        // V8 reversal-link CHECK constraints & wallet_holds UNIQUE(journal_id)
+        assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO ledger_journals (book_code, currency_code, event_type, reference_code, reverses_journal_id)
+                VALUES ('SIMULATED', 'VND', 'COMPENSATING_REVERSAL', 'REV-BAD-NULL', NULL)
+                """
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO ledger_journals (book_code, currency_code, event_type, reference_code, reverses_journal_id)
+                VALUES ('SIMULATED', 'VND', 'TEST_CREDIT', 'CR-BAD-LINK', ?)
+                """,
+                journalId
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        walletService.holdBudget(student.getId(), 50_000L, "Unique Hold Journal Survey");
+        Map<String, Object> holdRow = jdbc.queryForMap("SELECT wallet_id, journal_id FROM wallet_holds LIMIT 1");
+        assertThatThrownBy(() -> jdbc.update(
+                """
+                INSERT INTO wallet_holds (book_code, wallet_id, journal_id, reference_code, amount_vnd, remaining_vnd, status)
+                VALUES ('SIMULATED', ?, ?, 'HOLD-DUP-JOURNAL', 50000, 50000, 'ACTIVE')
+                """,
+                holdRow.get("wallet_id"),
+                holdRow.get("journal_id")
+        )).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -335,13 +362,29 @@ class ImmutableLedgerPostgreSqlIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_JSON_PAYLOAD"));
 
-        // Valid grant -> 200, balanced double-entry + audit_logs
+        // Valid grant -> 200, balanced double-entry + per-line checks + audit_logs
         JsonNode first = grantTestCredit(adminSession, xsrf, student.getId(), 500_000L, "Sprint 3 test funding", "idem-credit-1");
         assertThat(first.get("bookCode").asText()).isEqualTo("SIMULATED");
         assertThat(first.get("eventType").asText()).isEqualTo("TEST_CREDIT");
         assertThat(first.get("referenceCode").asText()).startsWith("SIM-CR-");
         assertThat(first.get("totalAmountVnd").asLong()).isEqualTo(500_000L);
         assertThat(first.get("entries")).hasSize(2);
+        long debitSum = 0L;
+        long creditSum = 0L;
+        for (JsonNode entry : first.get("entries")) {
+            String dir = entry.get("direction").asText();
+            long amt = entry.get("amountVnd").asLong();
+            if ("DEBIT".equals(dir)) {
+                assertThat(entry.get("accountCode").asText()).isEqualTo("mock_cash_source");
+                debitSum += amt;
+            } else {
+                assertThat(dir).isEqualTo("CREDIT");
+                assertThat(entry.get("accountCode").asText()).isEqualTo("creator_available");
+                assertThat(entry.get("balanceAfterVnd").asLong()).isEqualTo(500_000L);
+                creditSum += amt;
+            }
+        }
+        assertThat(debitSum).isEqualTo(500_000L).isEqualTo(creditSum);
 
         Map<String, Object> auditRow = jdbc.queryForMap(
                 "SELECT actor_user_id, target_user_id, client_ip, metadata_json FROM audit_logs WHERE action = 'TEST_BALANCE_GRANTED'"
@@ -402,8 +445,15 @@ class ImmutableLedgerPostgreSqlIT {
 
         assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ?", Long.class, student.getId()))
                 .isZero();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_logs WHERE action = 'LEDGER_JOURNAL_REVERSED'", Integer.class))
-                .isEqualTo(1);
+        Map<String, Object> revAudit = jdbc.queryForMap(
+                "SELECT metadata_json FROM audit_logs WHERE action = 'LEDGER_JOURNAL_REVERSED'"
+        );
+        JsonNode revMeta = objectMapper.readTree((String) revAudit.get("metadata_json"));
+        assertThat(revMeta.get("originalJournalId").asLong()).isEqualTo(credit1Id);
+        assertThat(revMeta.get("reversalJournalId").asLong()).isEqualTo(reversalId);
+        assertThat(revMeta.get("amountVnd").asLong()).isEqualTo(200_000L);
+        assertThat(revMeta.get("originalReferenceCode").asText()).isEqualTo(credit1.get("referenceCode").asText());
+        assertThat(revMeta.get("reversalReferenceCode").asText()).isNotBlank();
 
         // Second reversal -> 409 JOURNAL_ALREADY_REVERSED; reversing reversal -> 409 CANNOT_REVERSE_REVERSAL
         mvc.perform(post("/api/admin/ledger/journals/" + credit1Id + "/reverse")
@@ -552,5 +602,229 @@ class ImmutableLedgerPostgreSqlIT {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_holds", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ledger_journals WHERE event_type = 'HOLD_BUDGET'", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM transactions WHERE type = 'HOLD_BUDGET'", Integer.class)).isZero();
+    }
+
+    @Test
+    void withdrawalAndRewardLifecycleWithMaskingIdempotencyAndReversal() throws Exception {
+        Cookie studentSession = loginStudent("wd-student@example.invalid", "Withdraw Student");
+        User student = userRepository.findByEmail("wd-student@example.invalid").orElseThrow();
+        provisionAdmin();
+        Cookie adminSession = enrollAndVerifyAdmin();
+        Cookie xsrf = fetchCsrfCookie();
+
+        // 1. rewardStudent adds available + totalEarned with balanced DEBIT/CREDIT
+        walletService.rewardStudent(student.getId(), 80_000L, "Reward Survey");
+        Map<String, Object> afterReward = jdbc.queryForMap(
+                "SELECT available_balance, total_earned FROM wallets WHERE user_id = ?",
+                student.getId()
+        );
+        assertThat(((Number) afterReward.get("available_balance")).longValue()).isEqualTo(80_000L);
+        assertThat(((Number) afterReward.get("total_earned")).longValue()).isEqualTo(80_000L);
+
+        // 2. Withdrawal JSON body validations
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":20000,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-min\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("MIN_WITHDRAWAL_30K"));
+
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":90000,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-over\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_BALANCE"));
+
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":30000.5,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-frac\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_JSON_PAYLOAD"));
+
+        // 3. Valid withdrawal, idempotent replay, conflict, and masked bankInfo
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":50000,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.availableBalance").value(30000))
+                .andExpect(jsonPath("$.data.pendingBalance").value(50000));
+
+        // Replay same key -> no double debit
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":50000,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.availableBalance").value(30000))
+                .andExpect(jsonPath("$.data.pendingBalance").value(50000));
+
+        // Conflict on same key with different amount
+        mvc.perform(post("/api/wallet/" + student.getId() + "/withdraw")
+                        .cookie(xsrf, studentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":60000,\"bankInfo\":\"VCB-0123456789\",\"idempotencyKey\":\"wd-1\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("IDEMPOTENCY_CONFLICT"));
+
+        String journalDesc = jdbc.queryForObject(
+                "SELECT description FROM ledger_journals WHERE event_type = 'WITHDRAWAL_REQUEST'",
+                String.class
+        );
+        String txDesc = jdbc.queryForObject(
+                "SELECT description FROM transactions WHERE type = 'WITHDRAWAL'",
+                String.class
+        );
+        assertThat(journalDesc).doesNotContain("VCB-0123456789").contains("***6789");
+        assertThat(txDesc).doesNotContain("VCB-0123456789").contains("***6789");
+
+        // 4. Reverse withdrawal then reverse reward -> wallet returns to 0/0/0
+        Long wdJournalId = jdbc.queryForObject("SELECT id FROM ledger_journals WHERE event_type = 'WITHDRAWAL_REQUEST'", Long.class);
+        Long rwJournalId = jdbc.queryForObject("SELECT id FROM ledger_journals WHERE event_type = 'REWARD'", Long.class);
+
+        mvc.perform(post("/api/admin/ledger/journals/" + wdJournalId + "/reverse")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Cancel simulated withdrawal\",\"idempotencyKey\":\"rev-wd-1\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/api/admin/ledger/journals/" + rwJournalId + "/reverse")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Reverse mistaken reward\",\"idempotencyKey\":\"rev-rw-1\"}"))
+                .andExpect(status().isOk());
+
+        Map<String, Object> cleared = jdbc.queryForMap(
+                "SELECT available_balance, pending_balance, total_earned FROM wallets WHERE user_id = ?",
+                student.getId()
+        );
+        assertThat(((Number) cleared.get("available_balance")).longValue()).isZero();
+        assertThat(((Number) cleared.get("pending_balance")).longValue()).isZero();
+        assertThat(((Number) cleared.get("total_earned")).longValue()).isZero();
+    }
+
+    @Test
+    void holdNotReversibleAndConcurrentReversalRace() throws Exception {
+        loginStudent("race-rev@example.invalid", "Race Reversal Student");
+        User student = userRepository.findByEmail("race-rev@example.invalid").orElseThrow();
+        provisionAdmin();
+        Cookie adminSession = enrollAndVerifyAdmin();
+        Cookie xsrf = fetchCsrfCookie();
+
+        // 1. Settled/partial hold cannot be reversed (409 HOLD_NOT_REVERSIBLE)
+        grantTestCredit(adminSession, xsrf, student.getId(), 300_000L, "Seed race", "idem-race-seed");
+        walletService.holdBudget(student.getId(), 100_000L, "Settled Hold Survey");
+        Long holdJournalId = jdbc.queryForObject(
+                "SELECT id FROM ledger_journals WHERE event_type = 'HOLD_BUDGET' LIMIT 1",
+                Long.class
+        );
+        jdbc.update("UPDATE wallet_holds SET status = 'SETTLED', remaining_vnd = 0 WHERE journal_id = ?", holdJournalId);
+
+        mvc.perform(post("/api/admin/ledger/journals/" + holdJournalId + "/reverse")
+                        .cookie(xsrf, adminSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Try reversing settled hold\",\"idempotencyKey\":\"idem-settled-rev\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("HOLD_NOT_REVERSIBLE"));
+
+        // 2. Concurrent reverseJournal race with DISTINCT idempotency keys on TEST_CREDIT
+        JsonNode targetCredit = grantTestCredit(adminSession, xsrf, student.getId(), 50_000L, "Race reverse target", "idem-race-credit");
+        long creditId = targetCredit.get("id").asLong();
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Callable<Integer> r1 = () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(post("/api/admin/ledger/journals/" + creditId + "/reverse")
+                                .cookie(xsrf, adminSession)
+                                .header("X-XSRF-TOKEN", xsrf.getValue())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"reason\":\"Concurrent reverse A\",\"idempotencyKey\":\"idem-crev-a\"}"))
+                        .andReturn().getResponse().getStatus();
+            };
+            Callable<Integer> r2 = () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(post("/api/admin/ledger/journals/" + creditId + "/reverse")
+                                .cookie(xsrf, adminSession)
+                                .header("X-XSRF-TOKEN", xsrf.getValue())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"reason\":\"Concurrent reverse B\",\"idempotencyKey\":\"idem-crev-b\"}"))
+                        .andReturn().getResponse().getStatus();
+            };
+            Future<Integer> f1 = pool.submit(r1);
+            Future<Integer> f2 = pool.submit(r2);
+            List<Integer> statuses = List.of(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS));
+            assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ledger_journals WHERE reverses_journal_id = ?",
+                Integer.class,
+                creditId
+        )).isEqualTo(1);
+    }
+
+    @Test
+    void walletIdorAndAdminJournalListFiltering() throws Exception {
+        Cookie sessionA = loginStudent("idor-a@example.invalid", "Student A");
+        loginStudent("idor-b@example.invalid", "Student B");
+        User userA = userRepository.findByEmail("idor-a@example.invalid").orElseThrow();
+        User userB = userRepository.findByEmail("idor-b@example.invalid").orElseThrow();
+        Cookie xsrf = fetchCsrfCookie();
+
+        // Cross-user IDOR blocked on get/topup/withdraw
+        mvc.perform(get("/api/wallet/" + userB.getId()).cookie(sessionA))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+        mvc.perform(post("/api/wallet/" + userB.getId() + "/topup?amount=50000")
+                        .cookie(xsrf, sessionA)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+        mvc.perform(post("/api/wallet/" + userB.getId() + "/withdraw")
+                        .cookie(xsrf, sessionA)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amountVnd\":50000,\"bankInfo\":\"VCB-99999999\",\"idempotencyKey\":\"idor-wd\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+        // Admin journal listing filters & pagination
+        provisionAdmin();
+        Cookie adminSession = enrollAndVerifyAdmin();
+        JsonNode jA = grantTestCredit(adminSession, xsrf, userA.getId(), 100_000L, "Filter A", "idem-flt-a");
+        grantTestCredit(adminSession, xsrf, userB.getId(), 200_000L, "Filter B", "idem-flt-b");
+
+        mvc.perform(get("/api/admin/ledger/journals")
+                        .cookie(adminSession)
+                        .param("userId", String.valueOf(userA.getId()))
+                        .param("eventType", "TEST_CREDIT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].referenceCode").value(jA.get("referenceCode").asText()));
+
+        mvc.perform(get("/api/admin/ledger/journals")
+                        .cookie(adminSession)
+                        .param("referenceCode", jA.get("referenceCode").asText()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+
+        mvc.perform(get("/api/admin/ledger/journals")
+                        .cookie(adminSession)
+                        .param("page", "0")
+                        .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.totalPages").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(1));
     }
 }

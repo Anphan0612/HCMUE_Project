@@ -22,7 +22,9 @@
 4. **Test concurrency trên PostgreSQL:**
    - `ImmutableLedgerPostgreSqlIT` tests concurrent `holdBudget` calls (`CyclicBarrier(2)`) against insufficient shared balance and concurrent `test-credit` calls sharing the same `idempotencyKey`, plus mid-transaction rollback atomicity.
 5. **Cấp test chỉ ở mode mô phỏng, có kiểm soát quyền:**
-   - Fail-closed guards: `app.wallet.release-mode` (default `SIMULATED`) and `app.wallet.test-credit-enabled` (`true` default in dev/staging simulated, `false` in `application-prod.yml`).
+   - Fail-closed guards: `app.wallet.release-mode` (default `SIMULATED`) and `app.wallet.test-credit-enabled` (default **`false`** in `LedgerService.java`, `application.yml`, `application-prod.yml`, and `docker-compose.yml`; explicitly enabled in `dev`/`staging` simulated profiles).
+   - Canonical lock order: `IDEM -> REV -> wallets (id ASC) -> wallet_holds`.
+   - Before Gate B (real money) opens, migrate `wallets` from `UNIQUE(user_id)` to `UNIQUE(user_id, book_code)` and revoke `TRUNCATE`/`UPDATE`/`DELETE` on ledger tables for the app DB role.
    - Self-topup endpoint `POST /api/wallet/{userId}/topup` returns `403 SELF_TOPUP_DISABLED` (after ownership check).
    - Admin test-credit endpoint `POST /api/admin/wallet/test-credit` requires `ROLE_ADMIN` with MFA + CSRF, mandatory `reason` (`3..500`), `idempotencyKey`, and records `TEST_BALANCE_GRANTED` in `audit_logs` atomically.
    - All user wallet responses use DTOs (`WalletSummaryResponse`, `WalletTransactionResponse`, `WalletHoldResponse`) without leaking admin identity or internal audit metadata.

@@ -5,6 +5,7 @@ services:
     environment:
       APP_AUTH_COOKIE_SECURE: ${APP_AUTH_COOKIE_SECURE:-true}
       APP_MAIL_ALLOWLIST_ENABLED: ${APP_MAIL_ALLOWLIST_ENABLED:-true}
+      APP_WALLET_TEST_CREDIT_ENABLED: ${APP_WALLET_TEST_CREDIT_ENABLED:-true}
   web:
     environment:
       PUBLIC_SCHEME: https

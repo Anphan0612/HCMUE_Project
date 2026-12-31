@@ -38,7 +38,7 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 | `GET /api/wallet/me` | Cookie `HCMUE_SESSION` | *(S3-02)* Trả `WalletSummaryResponse` DTO (`bookCode`, `releaseMode: SIMULATED`, số dư, `activeHolds`, `recentTransactions`); không trả raw entity hoặc thông tin admin. | `wallet/WalletController.java`, `wallet/LedgerService.java` |
 | `GET /api/wallet/{userId}` | Path `userId` + Cookie `HCMUE_SESSION` | *(S2-02 + S3-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED` nếu truy cập ví người khác). Trả `WalletSummaryResponse` DTO (thay thế entity cũ). | `wallet/WalletController.java`, `wallet/LedgerService.java` |
 | `POST /api/wallet/{userId}/topup` | Path `userId` + `X-XSRF-TOKEN` | *(S2-02 + S3-02)* Kiểm tra chủ sở hữu trước (`403 ACCESS_DENIED` nếu IDOR), sau đó **từ chối `403 SELF_TOPUP_DISABLED`**. Tự nạp tiền bị khóa; số dư thử nghiệm chỉ cấp qua công cụ Admin có audit ở §7. | `wallet/WalletController.java` |
-| `POST /api/wallet/{userId}/withdraw` | Query `amount`, `bankInfo` + `X-XSRF-TOKEN` | *(S2-02 + S3-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED`). Ghi bút toán kép `WITHDRAWAL_REQUEST` (`available -> pending`), che thông tin ngân hàng trong mô tả, trả `WalletSummaryResponse` DTO (đã sửa lỗi đảo envelope cũ). | `wallet/WalletController.java`, `wallet/LedgerService.java` |
+| `POST /api/wallet/{userId}/withdraw` | JSON `{ amountVnd, bankInfo, idempotencyKey }` + `X-XSRF-TOKEN` | *(S2-02 + S3-02)* Yêu cầu đăng nhập và `userId` khớp principal (`403 ACCESS_DENIED`). **Không nhận `bankInfo` qua URL query string** (tránh lộ trong proxy/access log); hỗ trợ `idempotencyKey` chống trừ trùng, ghi bút toán kép `WITHDRAWAL_REQUEST` (`available -> pending`), che thông tin ngân hàng trong mô tả, trả `WalletSummaryResponse` DTO. | `wallet/WalletController.java`, `wallet/LedgerService.java` |
 
 ## 3. Payload và response hiện có
 
@@ -66,7 +66,7 @@ Các đường dẫn nguồn Java dưới đây tương đối với `server/src
 }
 ```
 
-Hai handler `submit` và `withdraw` vẫn còn đảo thứ tự `(data, message)` và sẽ được thay thế ở Sprint 4–5. Verify/create/topup dùng đúng thứ tự `(data, message)`.
+Handler `submit` vẫn còn đảo thứ tự `(data, message)` và sẽ được thay thế ở Sprint 4. Verify/create/withdraw dùng đúng thứ tự `(data, message)`.
 
 ### Các response không được diễn giải là chứng thực/an toàn
 
@@ -123,7 +123,7 @@ Toàn bộ phép tính tiền sử dụng **số nguyên VND (`BIGINT`/`long`)**
 
 ## 7. Hợp đồng Sổ cái bất biến, Wallet/Hold & Cấp số dư test (S3-02)
 
-Sổ cái sử dụng bút toán kép bằng **số nguyên VND (`BIGINT`/`long`)** cân bằng `SUM(DEBIT) == SUM(CREDIT)`. Trigger PostgreSQL `BEFORE UPDATE OR DELETE` trên `ledger_journals`, `ledger_entries`, và `transactions` chặn cứng mọi thao tác sửa/xóa (`LEDGER_IMMUTABLE`); mọi điều chỉnh sai sót thực hiện bằng **bút toán bù (`COMPENSATING_REVERSAL`)**. Chế độ `SIMULATED` fail-closed (Gate B tiền thật đang đóng; `app.wallet.test-credit-enabled` mặc định `false` ở `application-prod.yml`).
+Sổ cái sử dụng bút toán kép bằng **số nguyên VND (`BIGINT`/`long`)** cân bằng `SUM(DEBIT) == SUM(CREDIT)`. Trigger PostgreSQL `BEFORE UPDATE OR DELETE` trên `ledger_journals`, `ledger_entries`, và `transactions` chặn cứng mọi thao tác sửa/xóa (`LEDGER_IMMUTABLE`); mọi điều chỉnh sai sót thực hiện bằng **bút toán bù (`COMPENSATING_REVERSAL`)**. Thứ tự khóa chuẩn: `IDEM -> REV -> wallets (id ASC) -> wallet_holds`. Chế độ `SIMULATED` fail-closed (Gate B tiền thật đang đóng; `app.wallet.test-credit-enabled` mặc định **`false`** ở `application.yml`, `application-prod.yml`, `LedgerService.java` và `docker-compose.yml`; chỉ bật ở profile `dev`/`staging` mô phỏng). *(Ghi chú migration trước khi mở Gate B: đổi `wallets` từ `UNIQUE(user_id)` sang `UNIQUE(user_id, book_code)` để cách ly ví `REAL` khỏi `SIMULATED`.)*
 
 | Method & Path | Quyền yêu cầu | Mô tả |
 |---|---|---|

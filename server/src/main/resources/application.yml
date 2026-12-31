@@ -69,7 +69,7 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
   wallet:
     release-mode: ${APP_WALLET_RELEASE_MODE:SIMULATED}
-    test-credit-enabled: ${APP_WALLET_TEST_CREDIT_ENABLED:true}
+    test-credit-enabled: ${APP_WALLET_TEST_CREDIT_ENABLED:false}
 
 management:
   endpoints:

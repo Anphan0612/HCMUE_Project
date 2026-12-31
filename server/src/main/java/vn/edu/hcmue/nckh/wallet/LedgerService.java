@@ -45,7 +45,7 @@ import java.util.TreeSet;
  * Invariants:
  * - Zero floating-point arithmetic (pure long / BIGINT VND with exact overflow checks).
  * - Every journal strictly balances: SUM(DEBIT) == SUM(CREDIT).
- * - Canonical lock order: IDEM advisory lock -> REV advisory lock -> wallets (id ASC).
+ * - Canonical lock order: IDEM advisory lock -> REV advisory lock -> wallets (id ASC) -> wallet_holds.
  * - Corrections are performed solely via compensating reversal journals (DB triggers forbid UPDATE/DELETE).
  * - Test-balance grants fail closed unless releaseMode == SIMULATED and testCreditEnabled == true.
  */
@@ -92,7 +92,7 @@ public class LedgerService {
             AuditLogService auditLogService,
             ObjectMapper objectMapper,
             @Value("${app.wallet.release-mode:SIMULATED}") String releaseMode,
-            @Value("${app.wallet.test-credit-enabled:true}") boolean testCreditEnabled
+            @Value("${app.wallet.test-credit-enabled:false}") boolean testCreditEnabled
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.auditLogService = auditLogService;
@@ -109,14 +109,28 @@ public class LedgerService {
         return testCreditEnabled;
     }
 
-    public void assertSimulatedTestCreditAllowed() {
-        if (!BOOK_SIMULATED.equals(releaseMode)) {
+    public void assertSimulatedBookOnly(String bookCode) {
+        if (!BOOK_SIMULATED.equals(bookCode)) {
             throw new BusinessException(
-                    "Chế độ tiền thật chưa được kích hoạt (Gate B đóng). Cấp số dư test chỉ khả dụng ở chế độ SIMULATED.",
+                    "Chế độ tiền thật chưa được kích hoạt (Gate B đóng). Mọi nghiệp vụ sổ cái hiện chỉ chạy trên sổ SIMULATED.",
                     HttpStatus.FORBIDDEN,
                     "SIMULATED_MODE_REQUIRED"
             );
         }
+    }
+
+    private void assertWalletBookMatches(WalletRow wallet, String expectedBook) {
+        if (!expectedBook.equals(wallet.bookCode())) {
+            throw new BusinessException(
+                    "Ví không thuộc sổ cái " + expectedBook + ".",
+                    HttpStatus.CONFLICT,
+                    "WALLET_BOOK_MISMATCH"
+            );
+        }
+    }
+
+    public void assertSimulatedTestCreditAllowed() {
+        assertSimulatedBookOnly(releaseMode);
         if (!testCreditEnabled) {
             throw new BusinessException(
                     "Công cụ cấp số dư thử nghiệm đang bị tắt trên môi trường này.",
@@ -257,7 +271,7 @@ public class LedgerService {
         }
         String trimmedReason = requireReason(request.reason());
         String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
-        String fingerprint = sha256Hex(EVENT_TEST_CREDIT + "|" + targetUserId + "|" + amountVnd);
+        String fingerprint = sha256Hex(EVENT_TEST_CREDIT + "|" + targetUserId + "|" + amountVnd + "|" + trimmedReason);
 
         acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + idempotencyKey);
 
@@ -277,6 +291,7 @@ public class LedgerService {
 
         ensureWalletRowExists(targetUserId);
         WalletRow wallet = lockWalletByUserId(targetUserId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
         final long newAvailable;
         try {
             newAvailable = Math.addExact(wallet.availableBalance(), amountVnd);
@@ -350,6 +365,7 @@ public class LedgerService {
         if (amountVnd <= 0L) {
             throw new BusinessException("Số tiền tạm giữ phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
         }
+        assertSimulatedBookOnly(BOOK_SIMULATED);
         String normalizedKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : requireIdempotencyKey(idempotencyKey);
         String fingerprint = normalizedKey == null
                 ? null
@@ -365,6 +381,7 @@ public class LedgerService {
 
         ensureWalletRowExists(userId);
         WalletRow wallet = lockWalletByUserId(userId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
         if (wallet.availableBalance() < amountVnd) {
             throw new BusinessException(
                     "Số dư khả dụng không đủ để khởi tạo khảo sát này. Cần: "
@@ -455,9 +472,11 @@ public class LedgerService {
         if (rewardAmountVnd <= 0L) {
             throw new BusinessException("Số tiền thưởng phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
         }
+        assertSimulatedBookOnly(BOOK_SIMULATED);
 
         ensureWalletRowExists(studentId);
         WalletRow wallet = lockWalletByUserId(studentId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
         final long newAvailable;
         final long newTotalEarned;
         try {
@@ -512,7 +531,7 @@ public class LedgerService {
     }
 
     @Transactional
-    public LedgerJournalResponse requestWithdrawal(long userId, long amountVnd, String bankInfo) {
+    public LedgerJournalResponse requestWithdrawal(long userId, long amountVnd, String bankInfo, String idempotencyKey) {
         if (amountVnd < MIN_WITHDRAWAL_VND) {
             throw new BusinessException(
                     "Hạn mức rút tiền tối thiểu là 30.000 VNĐ theo quy định PRD",
@@ -520,9 +539,27 @@ public class LedgerService {
                     "MIN_WITHDRAWAL_30K"
             );
         }
+        assertSimulatedBookOnly(BOOK_SIMULATED);
+        String trimmedBankInfo = bankInfo == null ? "" : bankInfo.trim();
+        if (trimmedBankInfo.length() < 4 || trimmedBankInfo.length() > 200) {
+            throw new BusinessException(
+                    "Thông tin tài khoản nhận phải từ 4 đến 200 ký tự.",
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR"
+            );
+        }
+        String normalizedKey = requireIdempotencyKey(idempotencyKey);
+        String fingerprint = sha256Hex(EVENT_WITHDRAWAL_REQUEST + "|" + userId + "|" + amountVnd + "|" + sha256Hex(trimmedBankInfo));
+
+        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + normalizedKey);
+        LedgerJournalResponse existing = findJournalByIdempotency(BOOK_SIMULATED, normalizedKey, fingerprint);
+        if (existing != null) {
+            return existing;
+        }
 
         ensureWalletRowExists(userId);
         WalletRow wallet = lockWalletByUserId(userId);
+        assertWalletBookMatches(wallet, BOOK_SIMULATED);
         if (wallet.availableBalance() < amountVnd) {
             throw new BusinessException(
                     "Số dư khả dụng không đủ để rút tiền.",
@@ -559,7 +596,7 @@ public class LedgerService {
         }
 
         String referenceCode = generateReferenceCode("WD");
-        String description = truncate("Yêu cầu rút thưởng mô phỏng (" + maskBankInfo(bankInfo) + ")", MAX_REASON_LENGTH);
+        String description = truncate("Yêu cầu rút thưởng mô phỏng (" + maskBankInfo(trimmedBankInfo) + ")", MAX_REASON_LENGTH);
         List<LedgerEntrySpec> entries = List.of(
                 new LedgerEntrySpec(wallet.id(), ACCOUNT_STUDENT_AVAILABLE, DIRECTION_DEBIT, amountVnd, newAvailable, null),
                 new LedgerEntrySpec(wallet.id(), ACCOUNT_STUDENT_WITHDRAWING, DIRECTION_CREDIT, amountVnd, newPending, null)
@@ -568,8 +605,8 @@ public class LedgerService {
                 BOOK_SIMULATED,
                 EVENT_WITHDRAWAL_REQUEST,
                 referenceCode,
-                null,
-                null,
+                normalizedKey,
+                fingerprint,
                 null,
                 userId,
                 description,
@@ -600,9 +637,20 @@ public class LedgerService {
         String idempotencyKey = requireIdempotencyKey(request.idempotencyKey());
         String fingerprint = sha256Hex(EVENT_COMPENSATING_REVERSAL + "|" + journalId);
 
-        // Canonical lock order: IDEM -> REV -> WALLETS (id ASC)
-        acquireAdvisoryLock("hcmue_ledger_idem:" + BOOK_SIMULATED + ":" + idempotencyKey);
-        LedgerJournalResponse replay = findJournalByIdempotency(BOOK_SIMULATED, idempotencyKey, fingerprint);
+        List<String> targetBooks = jdbcTemplate.queryForList(
+                "SELECT book_code FROM ledger_journals WHERE id = ?",
+                String.class,
+                journalId
+        );
+        if (targetBooks.isEmpty()) {
+            throw new BusinessException("Không tìm thấy bút toán sổ cái cần đảo.", HttpStatus.NOT_FOUND, "JOURNAL_NOT_FOUND");
+        }
+        String targetBook = targetBooks.get(0);
+        assertSimulatedBookOnly(targetBook);
+
+        // Canonical lock order: IDEM -> REV -> wallets (id ASC) -> wallet_holds
+        acquireAdvisoryLock("hcmue_ledger_idem:" + targetBook + ":" + idempotencyKey);
+        LedgerJournalResponse replay = findJournalByIdempotency(targetBook, idempotencyKey, fingerprint);
         if (replay != null) {
             return replay;
         }
@@ -629,31 +677,6 @@ public class LedgerService {
         }
 
         Map<Long, WalletDelta> deltas = new HashMap<>();
-        Long holdIdToRelease = null;
-        long holdAmountToRelease = 0L;
-
-        if (EVENT_HOLD_BUDGET.equals(original.eventType())) {
-            List<Map<String, Object>> holds = jdbcTemplate.queryForList(
-                    "SELECT id, amount_vnd, remaining_vnd, status FROM wallet_holds WHERE journal_id = ? FOR UPDATE",
-                    journalId
-            );
-            if (!holds.isEmpty()) {
-                Map<String, Object> hold = holds.get(0);
-                String status = (String) hold.get("status");
-                long amount = ((Number) hold.get("amount_vnd")).longValue();
-                long remaining = ((Number) hold.get("remaining_vnd")).longValue();
-                if (!"ACTIVE".equals(status) || remaining != amount) {
-                    throw new BusinessException(
-                            "Khoản tạm giữ ngân sách không còn nguyên vẹn để đảo toàn phần.",
-                            HttpStatus.CONFLICT,
-                            "HOLD_NOT_REVERSIBLE"
-                    );
-                }
-                holdIdToRelease = ((Number) hold.get("id")).longValue();
-                holdAmountToRelease = amount;
-            }
-        }
-
         for (LedgerEntryResponse entry : original.entries()) {
             if (entry.walletId() == null) {
                 continue;
@@ -693,11 +716,43 @@ public class LedgerService {
             }
         }
 
-        // Lock all affected wallets in ascending ID order to prevent deadlocks
+        // Lock all affected wallets in ascending ID order FIRST to preserve canonical lock order
         List<Long> sortedWalletIds = new ArrayList<>(new TreeSet<>(deltas.keySet()));
         Map<Long, WalletRow> lockedWallets = new HashMap<>();
         for (Long walletId : sortedWalletIds) {
-            lockedWallets.put(walletId, lockWalletById(walletId));
+            WalletRow locked = lockWalletById(walletId);
+            assertWalletBookMatches(locked, original.bookCode());
+            lockedWallets.put(walletId, locked);
+        }
+
+        // Lock wallet_holds strictly AFTER wallets (canonical lock order: IDEM -> REV -> wallets -> wallet_holds)
+        Long holdIdToRelease = null;
+        long holdAmountToRelease = 0L;
+        if (EVENT_HOLD_BUDGET.equals(original.eventType())) {
+            List<Map<String, Object>> holds = jdbcTemplate.queryForList(
+                    "SELECT id, amount_vnd, remaining_vnd, status FROM wallet_holds WHERE journal_id = ? FOR UPDATE",
+                    journalId
+            );
+            if (holds.size() != 1) {
+                throw new BusinessException(
+                        "Không tìm thấy khoản tạm giữ duy nhất gắn với bút toán HOLD_BUDGET.",
+                        HttpStatus.CONFLICT,
+                        "HOLD_NOT_REVERSIBLE"
+                );
+            }
+            Map<String, Object> hold = holds.get(0);
+            String status = (String) hold.get("status");
+            long amount = ((Number) hold.get("amount_vnd")).longValue();
+            long remaining = ((Number) hold.get("remaining_vnd")).longValue();
+            if (!"ACTIVE".equals(status) || remaining != amount) {
+                throw new BusinessException(
+                        "Khoản tạm giữ ngân sách không còn nguyên vẹn để đảo toàn phần.",
+                        HttpStatus.CONFLICT,
+                        "HOLD_NOT_REVERSIBLE"
+                );
+            }
+            holdIdToRelease = ((Number) hold.get("id")).longValue();
+            holdAmountToRelease = amount;
         }
 
         Map<Long, WalletRow> updatedWallets = new HashMap<>();
@@ -746,12 +801,11 @@ public class LedgerService {
             Long balanceAfter = null;
             if (origEntry.walletId() != null) {
                 WalletRow after = updatedWallets.get(origEntry.walletId());
-                if (ACCOUNT_CREATOR_AVAILABLE.equals(origEntry.accountCode())
-                        || ACCOUNT_STUDENT_AVAILABLE.equals(origEntry.accountCode())) {
-                    balanceAfter = after.availableBalance();
-                } else {
-                    balanceAfter = after.pendingBalance();
-                }
+                balanceAfter = switch (origEntry.accountCode()) {
+                    case ACCOUNT_CREATOR_AVAILABLE, ACCOUNT_STUDENT_AVAILABLE -> after.availableBalance();
+                    case ACCOUNT_SURVEY_FREE, ACCOUNT_STUDENT_WITHDRAWING -> after.pendingBalance();
+                    default -> null;
+                };
             }
             mirroredEntries.add(new LedgerEntrySpec(
                     origEntry.walletId(),
@@ -778,7 +832,7 @@ public class LedgerService {
         );
 
         if (holdIdToRelease != null) {
-            jdbcTemplate.update(
+            int holdUpdated = jdbcTemplate.update(
                     """
                     UPDATE wallet_holds
                     SET status = 'RELEASED',
@@ -791,19 +845,29 @@ public class LedgerService {
                     holdIdToRelease,
                     holdAmountToRelease
             );
+            if (holdUpdated != 1) {
+                throw new BusinessException(
+                        "Không thể cập nhật trạng thái giải phóng khoản tạm giữ.",
+                        HttpStatus.CONFLICT,
+                        "HOLD_NOT_REVERSIBLE"
+                );
+            }
         }
 
         Long primaryTargetUserId = null;
         for (Long walletId : sortedWalletIds) {
             WalletRow after = updatedWallets.get(walletId);
+            WalletDelta delta = deltas.get(walletId);
             if (primaryTargetUserId == null) {
                 primaryTargetUserId = after.userId();
             }
+            long netMovement = Math.max(Math.abs(delta.availableDelta), Math.abs(delta.pendingDelta));
+            long walletAmount = netMovement > 0L ? netMovement : original.totalAmountVnd();
             String txRef = sortedWalletIds.size() == 1 ? referenceCode : referenceCode + "-W" + walletId;
             insertTransactionProjection(
                     walletId,
                     EVENT_COMPENSATING_REVERSAL,
-                    original.totalAmountVnd(),
+                    walletAmount,
                     after.availableBalance(),
                     txRef,
                     description
@@ -1201,7 +1265,7 @@ public class LedgerService {
     }
 
     private String generateReferenceCode(String prefix) {
-        byte[] bytes = new byte[6];
+        byte[] bytes = new byte[8];
         secureRandom.nextBytes(bytes);
         return prefix + "-" + HexFormat.of().withUpperCase().formatHex(bytes);
     }

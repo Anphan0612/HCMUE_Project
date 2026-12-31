@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS ledger_journals (
             'WITHDRAWAL_REQUEST',
             'COMPENSATING_REVERSAL'
         )
+    ),
+    CONSTRAINT chk_ledger_journals_reversal_link CHECK (
+        (event_type = 'COMPENSATING_REVERSAL' AND reverses_journal_id IS NOT NULL)
+        OR (event_type <> 'COMPENSATING_REVERSAL' AND reverses_journal_id IS NULL)
+    ),
+    CONSTRAINT chk_ledger_journals_no_self_reversal CHECK (
+        reverses_journal_id IS NULL OR reverses_journal_id <> id
     )
 );
 
@@ -94,7 +101,7 @@ CREATE TABLE IF NOT EXISTS wallet_holds (
     book_code VARCHAR(16) NOT NULL DEFAULT 'SIMULATED',
     wallet_id BIGINT NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
     survey_id BIGINT REFERENCES surveys(id) ON DELETE RESTRICT,
-    journal_id BIGINT NOT NULL REFERENCES ledger_journals(id) ON DELETE RESTRICT,
+    journal_id BIGINT NOT NULL UNIQUE REFERENCES ledger_journals(id) ON DELETE RESTRICT,
     release_journal_id BIGINT REFERENCES ledger_journals(id) ON DELETE RESTRICT,
     reference_code VARCHAR(100) NOT NULL UNIQUE,
     idempotency_key VARCHAR(128),

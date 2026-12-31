@@ -34,7 +34,7 @@ public class WalletService {
     }
 
     @Transactional
-    public void requestWithdrawal(Long userId, long amount, String bankInfo) {
-        ledgerService.requestWithdrawal(userId, amount, bankInfo);
+    public void requestWithdrawal(Long userId, long amount, String bankInfo, String idempotencyKey) {
+        ledgerService.requestWithdrawal(userId, amount, bankInfo, idempotencyKey);
     }
 }
