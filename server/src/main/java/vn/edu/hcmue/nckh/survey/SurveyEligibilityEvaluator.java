@@ -35,11 +35,16 @@ public final class SurveyEligibilityEvaluator {
     }
 
     public static SurveyEligibilityResult evaluate(Survey survey, User user, Instant opNow) {
+        return evaluate(survey, user, opNow, 0);
+    }
+
+    public static SurveyEligibilityResult evaluate(Survey survey, User user, Instant opNow, int activeAttempts) {
         return evaluate(
                 survey.getCreatorId(),
                 survey.getStatus(),
                 survey.getTargetResponses() == null ? 0 : survey.getTargetResponses(),
                 survey.getCurrentResponses() == null ? 0 : survey.getCurrentResponses(),
+                activeAttempts,
                 survey.getDeadlineAt(),
                 survey.getTargetFaculty(),
                 survey.getTargetMajor(),
@@ -63,7 +68,38 @@ public final class SurveyEligibilityEvaluator {
             User user,
             Instant opNow
     ) {
-        int remainingSlots = Math.max(0, targetResponses - currentResponses);
+        return evaluate(
+                creatorId,
+                status,
+                targetResponses,
+                currentResponses,
+                0,
+                deadlineAt,
+                targetFaculty,
+                targetMajor,
+                targetAcademicYear,
+                targetBatch,
+                user,
+                opNow
+        );
+    }
+
+    public static SurveyEligibilityResult evaluate(
+            Long creatorId,
+            String status,
+            int targetResponses,
+            int currentResponses,
+            int activeAttempts,
+            Instant deadlineAt,
+            String targetFaculty,
+            String targetMajor,
+            Integer targetAcademicYear,
+            Integer targetBatch,
+            User user,
+            Instant opNow
+    ) {
+        int occupied = currentResponses + Math.max(0, activeAttempts);
+        int remainingSlots = Math.max(0, targetResponses - occupied);
         boolean deadlinePassed = deadlineAt != null && !deadlineAt.isAfter(opNow);
         boolean ownSurvey = user != null && creatorId != null && creatorId.equals(user.getId());
 

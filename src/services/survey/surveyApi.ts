@@ -488,3 +488,104 @@ export async function extendSurveyDeadline(
     message: envelope.message,
   };
 }
+
+export type AttemptState =
+  | 'ATT_STARTED'
+  | 'ATT_EXPIRED'
+  | 'ATT_ABANDONED'
+  | 'ATT_CODE_LOCKED'
+  | 'ATT_CANCELLED'
+  | 'ATT_SUBMITTED';
+
+export interface SurveyAttempt {
+  attemptId: number;
+  participationId: number;
+  surveyId: number;
+  surveyTitle: string;
+  attemptRef: string;
+  sequence: number;
+  state: AttemptState;
+  startedAt: string;
+  expiresAt: string;
+  serverNow: string;
+  remainingSeconds: number;
+  minDurationSeconds: number;
+  reservedRewardVnd: number;
+  externalFormUrl: string;
+  endedAt: string | null;
+  endReason: string | null;
+  dailyStartsUsed: number;
+  dailyStartsLimit: number;
+  concurrentActiveCount: number;
+  concurrentActiveLimit: number;
+  releaseMode: string;
+}
+
+export interface ActiveAttemptLookup {
+  hasActiveAttempt: boolean;
+  attempt: SurveyAttempt | null;
+  serverNow: string;
+  dailyStartsUsed: number;
+  dailyStartsLimit: number;
+  concurrentActiveCount: number;
+  concurrentActiveLimit: number;
+}
+
+export interface MyParticipationsData {
+  serverNow: string;
+  dailyStartsUsed: number;
+  dailyStartsLimit: number;
+  concurrentActiveCount: number;
+  concurrentActiveLimit: number;
+  attempts: SurveyAttempt[];
+}
+
+export async function startSurveyAttempt(
+  surveyId: number,
+  idempotencyKey?: string
+): Promise<{ attempt: SurveyAttempt; message: string }> {
+  const payload = idempotencyKey ? { idempotencyKey } : {};
+  const envelope = await requestWithCsrf<SurveyAttempt>(
+    'POST',
+    `/api/surveys/${surveyId}/attempts/start`,
+    payload
+  );
+  return {
+    attempt: envelope.data as SurveyAttempt,
+    message: envelope.message,
+  };
+}
+
+export async function fetchActiveSurveyAttempt(
+  surveyId: number
+): Promise<ActiveAttemptLookup> {
+  const response = await fetch(`/api/surveys/${surveyId}/attempts/active`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<ActiveAttemptLookup>(response);
+  return envelope.data as ActiveAttemptLookup;
+}
+
+export async function abandonSurveyAttempt(
+  surveyId: number,
+  attemptId: number
+): Promise<{ attempt: SurveyAttempt; message: string }> {
+  const envelope = await requestWithCsrf<SurveyAttempt>(
+    'POST',
+    `/api/surveys/${surveyId}/attempts/${attemptId}/abandon`
+  );
+  return {
+    attempt: envelope.data as SurveyAttempt,
+    message: envelope.message,
+  };
+}
+
+export async function fetchMyParticipations(): Promise<MyParticipationsData> {
+  const response = await fetch('/api/participations/me', {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<MyParticipationsData>(response);
+  return envelope.data as MyParticipationsData;
+}

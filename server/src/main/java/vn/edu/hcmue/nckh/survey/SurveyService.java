@@ -43,6 +43,7 @@ public class SurveyService {
     private final UserRepository userRepository;
     private final ExternalFormUrlValidator externalFormUrlValidator;
     private final AuditLogService auditLogService;
+    private final AttemptExpiryService attemptExpiryService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -54,6 +55,7 @@ public class SurveyService {
             UserRepository userRepository,
             ExternalFormUrlValidator externalFormUrlValidator,
             AuditLogService auditLogService,
+            AttemptExpiryService attemptExpiryService,
             JdbcTemplate jdbcTemplate,
             ObjectMapper objectMapper
     ) {
@@ -64,6 +66,7 @@ public class SurveyService {
         this.userRepository = userRepository;
         this.externalFormUrlValidator = externalFormUrlValidator;
         this.auditLogService = auditLogService;
+        this.attemptExpiryService = attemptExpiryService;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
     }
@@ -669,8 +672,19 @@ public class SurveyService {
         User student = userRepository.findById(studentId)
                 .orElseThrow(() -> new BusinessException("Không tìm thấy người dùng", HttpStatus.NOT_FOUND, "USER_NOT_FOUND"));
 
-        Instant opNow = getDbNow();
-        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow);
+        Instant opNow = getDbNow().truncatedTo(ChronoUnit.MICROS);
+        // Release overdue attempts on this locked survey first so remaining_vnd and slot counts are consistent (S4-01 B-01)
+        attemptExpiryService.expireOverdueForLockedSurvey(survey, opNow);
+
+        Integer otherActiveAttemptsObj = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND student_id <> ? AND state = 'ATT_STARTED' AND expires_at > ?",
+                Integer.class,
+                surveyId,
+                studentId,
+                Timestamp.from(opNow)
+        );
+        int otherActiveAttempts = otherActiveAttemptsObj == null ? 0 : otherActiveAttemptsObj;
+        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, otherActiveAttempts);
 
         if (!"ACTIVE".equalsIgnoreCase(survey.getStatus())) {
             throw new BusinessException(
@@ -780,7 +794,75 @@ public class SurveyService {
         }
         surveyRepository.save(survey);
 
-        // Atomic double-entry hold settlement (surveys -> wallets [id ASC] -> wallet_holds):
+        // If caller holds a live ATT_STARTED reservation, consume it and settle from attempt_reserved (S4-01 B-01).
+        List<Map<String, Object>> activeAttemptRows = jdbcTemplate.queryForList(
+                """
+                SELECT id, attempt_ref, start_journal_id, reserved_price_vnd, reserved_reward_vnd, reserved_fee_vnd
+                FROM attempts
+                WHERE survey_id = ? AND student_id = ? AND state = ?
+                FOR UPDATE
+                """,
+                surveyId,
+                studentId,
+                ParticipationPolicy.STATE_STARTED
+        );
+
+        if (!activeAttemptRows.isEmpty()) {
+            Map<String, Object> attemptRow = activeAttemptRows.get(0);
+            long attemptId = ((Number) attemptRow.get("id")).longValue();
+            String attemptRef = (String) attemptRow.get("attempt_ref");
+            Long startJournalId = attemptRow.get("start_journal_id") == null
+                    ? null
+                    : ((Number) attemptRow.get("start_journal_id")).longValue();
+            long reservedPrice = ((Number) attemptRow.get("reserved_price_vnd")).longValue();
+            long reservedReward = ((Number) attemptRow.get("reserved_reward_vnd")).longValue();
+            long reservedFee = ((Number) attemptRow.get("reserved_fee_vnd")).longValue();
+
+            int attUpdated = jdbcTemplate.update(
+                    """
+                    UPDATE attempts
+                    SET state = ?,
+                        ended_at = ?,
+                        end_reason = 'SUBMITTED',
+                        updated_at = ?
+                    WHERE id = ? AND state = ?
+                    """,
+                    ParticipationPolicy.STATE_SUBMITTED,
+                    Timestamp.from(opNow),
+                    Timestamp.from(opNow),
+                    attemptId,
+                    ParticipationPolicy.STATE_STARTED
+            );
+            if (attUpdated != 1) {
+                throw new IllegalStateException("Expected attempt #" + attemptId + " to transition to ATT_SUBMITTED");
+            }
+
+            if (startJournalId != null) {
+                Integer remainingActiveObj = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND state = ? AND expires_at > ?",
+                        Integer.class,
+                        surveyId,
+                        ParticipationPolicy.STATE_STARTED,
+                        Timestamp.from(opNow)
+                );
+                boolean hasMoreActive = remainingActiveObj != null && remainingActiveObj > 0;
+                walletService.settleSurveyAttemptFromReserved(
+                        survey.getCreatorId(),
+                        studentId,
+                        survey.getId(),
+                        approvalHoldId,
+                        reservedPrice,
+                        reservedReward,
+                        reservedFee,
+                        attemptRef,
+                        survey.getTitle(),
+                        hasMoreActive
+                );
+                return;
+            }
+        }
+
+        // Legacy direct /submit fallback (no active ATT_STARTED reservation):
         // DEBIT survey_free(creator) P = CREDIT student_available R + CREDIT platform_revenue F
         long pricePerResponse = survey.getPricePerResponse();
         long rewardPerResponse = survey.getRewardPerResponse();
@@ -796,7 +878,8 @@ public class SurveyService {
                 pricePerResponse,
                 rewardPerResponse,
                 platformFee,
-                survey.getTitle()
+                survey.getTitle(),
+                otherActiveAttempts > 0
         );
     }
 

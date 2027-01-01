@@ -49,6 +49,31 @@ public class WalletService {
             long platformFeePerResponseVnd,
             String surveyTitle
     ) {
+        settleSurveySubmissionFromHold(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                surveyTitle,
+                false
+        );
+    }
+
+    @Transactional
+    public void settleSurveySubmissionFromHold(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            String surveyTitle,
+            boolean hasMoreActiveAttempts
+    ) {
         ledgerService.settleSurveySubmissionFromHold(
                 creatorId,
                 studentId,
@@ -57,7 +82,77 @@ public class WalletService {
                 pricePerResponseVnd,
                 rewardPerResponseVnd,
                 platformFeePerResponseVnd,
+                surveyTitle,
+                hasMoreActiveAttempts
+        );
+    }
+
+    @Transactional
+    public long reserveAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long studentId,
+            String attemptRef,
+            String surveyTitle
+    ) {
+        return ledgerService.reserveAttemptBudget(
+                creatorId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                studentId,
+                attemptRef,
                 surveyTitle
+        );
+    }
+
+    @Transactional
+    public long releaseAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String reason
+    ) {
+        return ledgerService.releaseAttemptBudget(
+                creatorId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                reason
+        );
+    }
+
+    @Transactional
+    public void settleSurveyAttemptFromReserved(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            String attemptRef,
+            String surveyTitle,
+            boolean hasMoreActiveAttempts
+    ) {
+        ledgerService.settleSurveyAttemptFromReserved(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                attemptRef,
+                surveyTitle,
+                hasMoreActiveAttempts
         );
     }
 
