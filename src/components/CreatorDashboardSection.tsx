@@ -1,21 +1,27 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Ban,
+  CalendarPlus,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   Eye,
+  PauseCircle,
   Pencil,
+  PlayCircle,
   PlusCircle,
   RefreshCw,
   Search,
   Send,
 } from 'lucide-react';
 import { AuthApiError } from '../services/auth/authApi';
+import { ExtendDeadlineModal } from './ExtendDeadlineModal';
 import {
   cancelSurvey,
   fetchCreatorDashboard,
   isSafeHttpsUrl,
+  pauseSurvey,
+  resumeSurvey,
   type BackendSurvey,
   type CreatorDashboardData,
   type CreatorSurveyDashboardItem,
@@ -138,6 +144,9 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const [error, setError] = useState<string | null>(null);
   const [cancellingSurveyId, setCancellingSurveyId] = useState<number | null>(null);
   const [confirmCancelSurveyId, setConfirmCancelSurveyId] = useState<number | null>(null);
+  const [confirmPauseSurveyId, setConfirmPauseSurveyId] = useState<number | null>(null);
+  const [busySurveyId, setBusySurveyId] = useState<number | null>(null);
+  const [extendTargetSurvey, setExtendTargetSurvey] = useState<CreatorSurveyDashboardItem | null>(null);
 
   const loadDashboard = useCallback(async () => {
     const seq = ++reqSeqRef.current;
@@ -207,6 +216,53 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
     } finally {
       if (mountedRef.current) {
         setCancellingSurveyId(null);
+      }
+    }
+  };
+
+  const handlePauseSurvey = async (item: CreatorSurveyDashboardItem) => {
+    setError(null);
+    onNoticeRef.current(null);
+    setConfirmPauseSurveyId(null);
+    setBusySurveyId(item.id);
+    try {
+      const result = await pauseSurvey(item.id);
+      if (!mountedRef.current) return;
+      onNoticeRef.current(result.message);
+      await loadDashboard();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        onSessionExpiredRef.current();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Không thể tạm dừng khảo sát.');
+    } finally {
+      if (mountedRef.current) {
+        setBusySurveyId(null);
+      }
+    }
+  };
+
+  const handleResumeSurvey = async (item: CreatorSurveyDashboardItem) => {
+    setError(null);
+    onNoticeRef.current(null);
+    setBusySurveyId(item.id);
+    try {
+      const result = await resumeSurvey(item.id);
+      if (!mountedRef.current) return;
+      onNoticeRef.current(result.message);
+      await loadDashboard();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        onSessionExpiredRef.current();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Không thể mở lại khảo sát.');
+    } finally {
+      if (mountedRef.current) {
+        setBusySurveyId(null);
       }
     }
   };
@@ -348,13 +404,11 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         </div>
       )}
 
-      {error && (
+      {error ? (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
           {error}
         </div>
-      )}
-
-      {!paged || paged.items.length === 0 ? (
+      ) : !paged || paged.items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-600">
           {loading
             ? 'Đang tải danh sách khảo sát...'
@@ -427,7 +481,13 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
 
                   {item.status === 'ACTIVE' && item.approvalHoldId != null && (
                     <p className="text-[11px] font-medium text-emerald-800 tabular-nums">
-                      Đã duyệt · Hold #{item.approvalHoldId} ({formatVnd(item.holdRemainingVnd ?? item.holdAmountVnd ?? item.totalBudget)})
+                      Đã duyệt · Hold #{item.approvalHoldId} ({item.holdRemainingVnd != null ? formatVnd(item.holdRemainingVnd) : '—'})
+                    </p>
+                  )}
+
+                  {(item.deadlineExtensionCount ?? 0) > 0 && (
+                    <p className="text-[11px] font-medium text-indigo-800 tabular-nums">
+                      Đã gia hạn {item.deadlineExtensionCount} lần (giữ nguyên giá &amp; ngân sách tạm giữ)
                     </p>
                   )}
 
@@ -466,6 +526,60 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
                         <span>Báo giá &amp; Gửi duyệt</span>
                       </button>
                     </>
+                  )}
+                  {item.status === 'ACTIVE' && !item.deadlinePassed && (
+                    confirmPauseSurveyId === item.id ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busySurveyId === item.id}
+                          onClick={() => void handlePauseSurvey(item)}
+                          className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold disabled:opacity-50"
+                        >
+                          {busySurveyId === item.id ? 'Đang tạm dừng...' : 'Xác nhận tạm dừng'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busySurveyId === item.id}
+                          onClick={() => setConfirmPauseSurveyId(null)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium"
+                        >
+                          Giữ mở
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busySurveyId === item.id}
+                        onClick={() => setConfirmPauseSurveyId(item.id)}
+                        className="px-3 py-1.5 rounded-lg border border-sky-300 text-sky-900 hover:bg-sky-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <PauseCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Tạm dừng</span>
+                      </button>
+                    )
+                  )}
+                  {item.status === 'PAUSED' && !item.deadlinePassed && item.remainingSlots > 0 && (
+                    <button
+                      type="button"
+                      disabled={busySurveyId === item.id}
+                      onClick={() => void handleResumeSurvey(item)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{busySurveyId === item.id ? 'Đang mở...' : 'Mở lại'}</span>
+                    </button>
+                  )}
+                  {(item.status === 'ACTIVE' || item.status === 'PAUSED') && !item.deadlinePassed && item.remainingSlots > 0 && (
+                    <button
+                      type="button"
+                      disabled={busySurveyId === item.id}
+                      onClick={() => setExtendTargetSurvey(item)}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-300 text-indigo-900 hover:bg-indigo-50 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Gia hạn</span>
+                    </button>
                   )}
                   {(item.status === 'DRAFT' || item.status === 'PENDING_APPROVAL') && (
                     confirmCancelSurveyId === item.id ? (
@@ -534,6 +648,15 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
           </div>
         </div>
       )}
+      <ExtendDeadlineModal
+        survey={extendTargetSurvey}
+        onClose={() => setExtendTargetSurvey(null)}
+        onExtended={(_survey, message) => {
+          onNoticeRef.current(message);
+          void loadDashboard();
+        }}
+        onSessionExpired={() => onSessionExpiredRef.current()}
+      />
     </section>
   );
 };

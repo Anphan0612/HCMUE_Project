@@ -396,8 +396,25 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                   {creatorDetail.approvalHoldId != null && (
                     <div className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 tabular-nums">
                       <strong>Hold #{creatorDetail.approvalHoldId}</strong> ({creatorDetail.holdStatus ?? '—'}):
-                      tạm giữ <span className="font-mono font-semibold">{formatVnd(creatorDetail.holdAmountVnd ?? creatorDetail.totalBudget)}</span>,
-                      còn lại <span className="font-mono font-semibold">{formatVnd(creatorDetail.holdRemainingVnd ?? 0)}</span>.
+                      tạm giữ <span className="font-mono font-semibold">{creatorDetail.holdAmountVnd != null ? formatVnd(creatorDetail.holdAmountVnd) : '—'}</span>,
+                      còn lại <span className="font-mono font-semibold">{creatorDetail.holdRemainingVnd != null ? formatVnd(creatorDetail.holdRemainingVnd) : '—'}</span>.
+                    </div>
+                  )}
+
+                  {(creatorDetail.pausedAt || creatorDetail.resumedAt || (creatorDetail.deadlineExtensionCount ?? 0) > 0) && (
+                    <div className="text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 space-y-0.5 tabular-nums">
+                      {creatorDetail.pausedAt && (
+                        <div><strong>Tạm dừng gần nhất:</strong> {formatDateTime(creatorDetail.pausedAt)}</div>
+                      )}
+                      {creatorDetail.resumedAt && (
+                        <div><strong>Mở lại gần nhất:</strong> {formatDateTime(creatorDetail.resumedAt)}</div>
+                      )}
+                      {(creatorDetail.deadlineExtensionCount ?? 0) > 0 && (
+                        <div>
+                          <strong>Đã gia hạn:</strong> {creatorDetail.deadlineExtensionCount} lần
+                          {creatorDetail.deadlineExtendedAt ? ` (gần nhất: ${formatDateTime(creatorDetail.deadlineExtendedAt)})` : ''}
+                        </div>
+                      )}
                     </div>
                   )}
 

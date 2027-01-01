@@ -69,7 +69,15 @@ public record SurveyResponse(
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String researchGroupName,
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        String researchGroupAdvisor
+        String researchGroupAdvisor,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Instant pausedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Instant resumedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Instant deadlineExtendedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Integer deadlineExtensionCount
 ) {
     public static SurveyResponse from(Survey survey, boolean includeSecretCode) {
         return from(survey, includeSecretCode, null, null, null, null);
@@ -133,7 +141,11 @@ public record SurveyResponse(
                 eligibility == null ? null : eligibility.participationBlockReason(),
                 creatorDisplayName,
                 researchGroupName,
-                researchGroupAdvisor
+                researchGroupAdvisor,
+                survey.getPausedAt(),
+                survey.getResumedAt(),
+                survey.getDeadlineExtendedAt(),
+                survey.getDeadlineExtensionCount()
         );
     }
 }

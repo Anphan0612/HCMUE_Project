@@ -45,6 +45,10 @@ export interface BackendSurvey {
   rejectedAt: string | null;
   rejectionReason: string | null;
   cancelledAt: string | null;
+  pausedAt?: string | null;
+  resumedAt?: string | null;
+  deadlineExtendedAt?: string | null;
+  deadlineExtensionCount?: number | null;
   releaseMode: string;
   secretCompletionCode?: string;
   createdAt: string;
@@ -179,6 +183,10 @@ export interface CreatorSurveyDashboardItem {
   rejectedAt: string | null;
   rejectionReason: string | null;
   cancelledAt: string | null;
+  pausedAt: string | null;
+  resumedAt: string | null;
+  deadlineExtendedAt: string | null;
+  deadlineExtensionCount: number | null;
   secretCompletionCode?: string | null;
   releaseMode: string;
   createdAt: string;
@@ -422,12 +430,58 @@ export async function submitSurveyForApproval(
   };
 }
 
+export interface ExtendDeadlinePayload {
+  newDeadlineAt: string;
+  reason?: string | null;
+}
+
 export async function cancelSurvey(
   surveyId: number
 ): Promise<{ survey: BackendSurvey; message: string }> {
   const envelope = await requestWithCsrf<BackendSurvey>(
     'POST',
     `/api/surveys/${surveyId}/cancel`
+  );
+  return {
+    survey: envelope.data as BackendSurvey,
+    message: envelope.message,
+  };
+}
+
+export async function pauseSurvey(
+  surveyId: number
+): Promise<{ survey: BackendSurvey; message: string }> {
+  const envelope = await requestWithCsrf<BackendSurvey>(
+    'POST',
+    `/api/surveys/${surveyId}/pause`
+  );
+  return {
+    survey: envelope.data as BackendSurvey,
+    message: envelope.message,
+  };
+}
+
+export async function resumeSurvey(
+  surveyId: number
+): Promise<{ survey: BackendSurvey; message: string }> {
+  const envelope = await requestWithCsrf<BackendSurvey>(
+    'POST',
+    `/api/surveys/${surveyId}/resume`
+  );
+  return {
+    survey: envelope.data as BackendSurvey,
+    message: envelope.message,
+  };
+}
+
+export async function extendSurveyDeadline(
+  surveyId: number,
+  payload: ExtendDeadlinePayload
+): Promise<{ survey: BackendSurvey; message: string }> {
+  const envelope = await requestWithCsrf<BackendSurvey>(
+    'POST',
+    `/api/surveys/${surveyId}/extend-deadline`,
+    payload
   );
   return {
     survey: envelope.data as BackendSurvey,

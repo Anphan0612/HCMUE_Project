@@ -1,5 +1,6 @@
 package vn.edu.hcmue.nckh.common.exception;
 
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -35,6 +36,15 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleUnreadableMessage(HttpMessageNotReadableException ex) {
+        if (ex.getMostSpecificCause() instanceof UnrecognizedPropertyException upe) {
+            return ResponseEntity
+                    .status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error(
+                            "Trường '" + upe.getPropertyName()
+                                    + "' không được hỗ trợ trong yêu cầu này (không thể thay đổi giá, số mẫu hoặc ngân sách).",
+                            "UNSUPPORTED_FIELD"
+                    ));
+        }
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.error("Dữ liệu JSON không hợp lệ hoặc sai định dạng số nguyên.", "INVALID_JSON_PAYLOAD"));
