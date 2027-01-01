@@ -21,7 +21,7 @@ Additive migration only (`V1`–`V12` untouched):
 
 ## 4. Server-Side Policy & Anti-Hoarding Invariants
 All timestamps use PostgreSQL `clock_timestamp()` truncated to `ChronoUnit.MICROS` after acquiring row locks:
-- **TTL:** `expires_at = min(opNow + max(2 * duration_minutes, 15m), survey.deadline_at)`; reject with `409 SURVEY_DEADLINE_TOO_CLOSE` if `< 60s` remains.
+- **TTL:** `expires_at = min(opNow + max(2 * duration_minutes, 15m), survey.deadline_at)`; reject with `409 SURVEY_DEADLINE_TOO_CLOSE` if `<= 60s` remains (`> 60s` required).
 - **Concurrent cap:** max **2** active `ATT_STARTED` attempts per student platform-wide (`409 MAX_CONCURRENT_ATTEMPTS_REACHED`).
 - **Daily cap:** max **10** starts per student per calendar day in `Asia/Ho_Chi_Minh` (`429 DAILY_PARTICIPATION_LIMIT_REACHED`).
 - **Per-survey 24h retry cap:** max **3** starts per `(student, survey)` per rolling 24h (`429 SURVEY_RETRY_LIMIT_REACHED`).

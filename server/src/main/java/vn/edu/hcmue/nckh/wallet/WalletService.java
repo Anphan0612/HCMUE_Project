@@ -104,6 +104,33 @@ public class WalletService {
     }
 
     @Transactional
+    public void settleSurveyAttemptFromReserved(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            String attemptRef,
+            String surveyTitle,
+            boolean hasMoreActiveAttempts
+    ) {
+        ledgerService.settleSurveyAttemptFromReserved(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                attemptRef,
+                surveyTitle,
+                hasMoreActiveAttempts
+        );
+    }
+
+    @Transactional
     public void requestWithdrawal(Long userId, long amount, String bankInfo, String idempotencyKey) {
         ledgerService.requestWithdrawal(userId, amount, bankInfo, idempotencyKey);
     }

@@ -7,6 +7,7 @@ import vn.edu.hcmue.nckh.survey.dto.MyParticipationsResponse;
 import vn.edu.hcmue.nckh.survey.dto.StartAttemptRequest;
 import vn.edu.hcmue.nckh.survey.dto.SurveyAttemptResponse;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 
@@ -65,12 +66,13 @@ public class ParticipationService {
 
         List<SurveyAttemptResponse> matches = jdbcTemplate.query(
                 ParticipationTxService.attemptSelectSql()
-                        + " WHERE a.survey_id = ? AND a.student_id = ? AND a.state = ?"
+                        + " WHERE a.survey_id = ? AND a.student_id = ? AND a.state = ? AND a.expires_at > ?"
                         + " ORDER BY a.id DESC LIMIT 1",
                 (rs, rowNum) -> policy.mapAttemptRow(rs, serverNow, dailyStarts, concurrentActive),
                 surveyId,
                 studentId,
-                ParticipationPolicy.STATE_STARTED
+                ParticipationPolicy.STATE_STARTED,
+                Timestamp.from(serverNow)
         );
         SurveyAttemptResponse active = matches.isEmpty() ? null : matches.get(0);
         return new ActiveAttemptLookupResponse(

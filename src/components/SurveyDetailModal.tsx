@@ -118,6 +118,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
   const [copiedRef, setCopiedRef] = useState(false);
   const [showSecretCode, setShowSecretCode] = useState(false);
   const mountedRef = useRef(true);
+  const pendingIdemKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -139,10 +140,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
   useEffect(() => {
     if (surveyId === null) {
       reqSeqRef.current += 1;
+      pendingIdemKeyRef.current = null;
       setLoading(false);
       setCatalogDetail(null);
       setCreatorDetail(null);
       setActiveLookup(null);
+      setServerOffsetMs(0);
       setAttemptError(null);
       setAttemptNotice(null);
       setAttemptBusy(false);
@@ -153,10 +156,13 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     }
 
     const seq = ++reqSeqRef.current;
+    pendingIdemKeyRef.current = null;
     setLoading(true);
     setError(null);
+    setAttemptBusy(false);
     setAttemptError(null);
     setAttemptNotice(null);
+    setServerOffsetMs(0);
     setCopiedRef(false);
     setCatalogDetail(null);
     setCreatorDetail(null);
@@ -228,45 +234,53 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     return () => window.clearInterval(timer);
   }, [activeAttempt, serverOffsetMs]);
 
-  const refreshCatalogAndAttempt = async (targetSurveyId: number) => {
+  const refreshCatalogAndAttempt = async (targetSurveyId: number, seq: number) => {
     const [detail, lookup] = await Promise.all([
       fetchSurveyDetail(targetSurveyId),
       fetchActiveSurveyAttempt(targetSurveyId),
     ]);
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || seq !== reqSeqRef.current) return;
     setCatalogDetail(detail);
     setActiveLookup(lookup);
     const serverMs = Date.parse(lookup.serverNow);
-    if (!Number.isNaN(serverMs)) {
-      setServerOffsetMs(serverMs - Date.now());
-    }
+    setServerOffsetMs(Number.isNaN(serverMs) ? 0 : serverMs - Date.now());
   };
 
   const handleStartAttempt = async () => {
     if (surveyId === null || attemptBusy) return;
+    const seq = reqSeqRef.current;
+    const targetSurveyId = surveyId;
+    if (!pendingIdemKeyRef.current) {
+      pendingIdemKeyRef.current = createIdempotencyKey();
+    }
+    const idemKey = pendingIdemKeyRef.current;
     setAttemptBusy(true);
     setAttemptError(null);
     setAttemptNotice(null);
     setCopiedRef(false);
     try {
-      const { message } = await startSurveyAttempt(surveyId, createIdempotencyKey());
-      if (!mountedRef.current) return;
+      const { message } = await startSurveyAttempt(targetSurveyId, idemKey);
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      pendingIdemKeyRef.current = null;
       setAttemptNotice(message);
-      await refreshCatalogAndAttempt(surveyId);
+      await refreshCatalogAndAttempt(targetSurveyId, seq);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        pendingIdemKeyRef.current = null;
+      }
       setAttemptError(err instanceof Error ? err.message : 'Không thể bắt đầu lượt làm khảo sát.');
       try {
-        await refreshCatalogAndAttempt(surveyId);
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
       } catch {
         // Keep primary action error visible
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === reqSeqRef.current) {
         setAttemptBusy(false);
       }
     }
@@ -274,29 +288,33 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
   const handleAbandonAttempt = async () => {
     if (surveyId === null || !activeAttempt || attemptBusy) return;
+    const seq = reqSeqRef.current;
+    const targetSurveyId = surveyId;
+    const targetAttemptId = activeAttempt.attemptId;
     setAttemptBusy(true);
     setAttemptError(null);
     setAttemptNotice(null);
     setCopiedRef(false);
     try {
-      const { message } = await abandonSurveyAttempt(surveyId, activeAttempt.attemptId);
-      if (!mountedRef.current) return;
+      const { message } = await abandonSurveyAttempt(targetSurveyId, targetAttemptId);
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      pendingIdemKeyRef.current = null;
       setAttemptNotice(message);
-      await refreshCatalogAndAttempt(surveyId);
+      await refreshCatalogAndAttempt(targetSurveyId, seq);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
       setAttemptError(err instanceof Error ? err.message : 'Không thể hủy lượt làm.');
       try {
-        await refreshCatalogAndAttempt(surveyId);
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
       } catch {
         // Keep primary action error visible
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === reqSeqRef.current) {
         setAttemptBusy(false);
       }
     }
@@ -704,18 +722,32 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
               <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  {mode === 'catalog' && catalogDetail && !activeAttempt && catalogDetail.acceptingParticipation && (
-                    <button
-                      type="button"
-                      disabled={attemptBusy}
-                      aria-busy={attemptBusy}
-                      onClick={handleStartAttempt}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-semibold"
-                    >
-                      <Play className="w-4 h-4" aria-hidden="true" />
-                      <span>{attemptBusy ? 'Đang giữ suất...' : 'Bắt đầu làm khảo sát (Giữ suất)'}</span>
-                    </button>
-                  )}
+                  {mode === 'catalog' && catalogDetail && !activeAttempt && catalogDetail.acceptingParticipation && (() => {
+                    const quotaBlocked = Boolean(
+                      activeLookup && (
+                        activeLookup.dailyStartsUsed >= activeLookup.dailyStartsLimit
+                        || activeLookup.concurrentActiveCount >= activeLookup.concurrentActiveLimit
+                      )
+                    );
+                    return (
+                      <button
+                        type="button"
+                        disabled={attemptBusy || quotaBlocked}
+                        aria-busy={attemptBusy}
+                        onClick={handleStartAttempt}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-semibold"
+                      >
+                        <Play className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {attemptBusy
+                            ? 'Đang giữ suất...'
+                            : quotaBlocked
+                              ? 'Đã đạt hạn mức lượt làm'
+                              : 'Bắt đầu làm khảo sát (Giữ suất)'}
+                        </span>
+                      </button>
+                    );
+                  })()}
 
                   {mode === 'catalog' && activeAttempt && (
                     <>

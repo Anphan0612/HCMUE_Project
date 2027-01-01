@@ -22,6 +22,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Transactional core for starting and abandoning survey attempts (S4-01).
@@ -33,6 +34,7 @@ import java.util.Map;
 public class ParticipationTxService {
 
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+    private static final Pattern CONTROL_CHAR_PATTERN = Pattern.compile("[\\p{Cntrl}]");
 
     private final SurveyRepository surveyRepository;
     private final UserRepository userRepository;
@@ -396,7 +398,12 @@ public class ParticipationTxService {
                 : ((Number) row.get("start_journal_id")).longValue();
 
         Long releaseJournalId = null;
-        if (startJournalId != null && survey.getApprovalHoldId() != null) {
+        if (startJournalId != null) {
+            if (survey.getApprovalHoldId() == null) {
+                throw new IllegalStateException(
+                        "Cannot release reserved attempt #" + attemptId + ": survey #" + surveyId + " has null approval_hold_id"
+                );
+            }
             releaseJournalId = walletService.releaseAttemptBudget(
                     survey.getCreatorId(),
                     surveyId,
@@ -527,7 +534,7 @@ public class ParticipationTxService {
         if (trimmed.isEmpty()) {
             return null;
         }
-        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH || trimmed.matches(".*[\\p{Cntrl}].*")) {
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH || CONTROL_CHAR_PATTERN.matcher(trimmed).find()) {
             throw new BusinessException(
                     "Khóa chống lặp (idempotencyKey) không hợp lệ (tối đa 128 ký tự, không chứa ký tự điều khiển).",
                     HttpStatus.BAD_REQUEST,

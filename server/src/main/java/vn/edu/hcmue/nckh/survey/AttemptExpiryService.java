@@ -6,8 +6,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.wallet.WalletService;
 
@@ -37,6 +40,7 @@ public class AttemptExpiryService {
     private final ParticipationPolicy policy;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate requiresNewTx;
 
     public AttemptExpiryService(
             SurveyRepository surveyRepository,
@@ -44,7 +48,8 @@ public class AttemptExpiryService {
             AuditLogService auditLogService,
             ParticipationPolicy policy,
             JdbcTemplate jdbcTemplate,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager
     ) {
         this.surveyRepository = surveyRepository;
         this.walletService = walletService;
@@ -52,6 +57,8 @@ public class AttemptExpiryService {
         this.policy = policy;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.requiresNewTx = new TransactionTemplate(transactionManager);
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public int expireOverdueForStudent(long studentId) {
@@ -66,23 +73,6 @@ public class AttemptExpiryService {
                 """,
                 Long.class,
                 studentId,
-                ParticipationPolicy.STATE_STARTED
-        );
-        return expireByIds(overdueIds);
-    }
-
-    public int expireOverdueForSurvey(long surveyId) {
-        List<Long> overdueIds = jdbcTemplate.queryForList(
-                """
-                SELECT id
-                FROM attempts
-                WHERE survey_id = ?
-                  AND state = ?
-                  AND expires_at <= clock_timestamp()
-                ORDER BY expires_at ASC, id ASC
-                """,
-                Long.class,
-                surveyId,
                 ParticipationPolicy.STATE_STARTED
         );
         return expireByIds(overdueIds);
@@ -135,8 +125,12 @@ public class AttemptExpiryService {
         return expired;
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean expireSingleAttempt(long attemptId) {
+        Boolean expired = requiresNewTx.execute(status -> expireSingleAttemptInTx(attemptId));
+        return Boolean.TRUE.equals(expired);
+    }
+
+    private boolean expireSingleAttemptInTx(long attemptId) {
         List<Long> surveyIds = jdbcTemplate.queryForList(
                 "SELECT survey_id FROM attempts WHERE id = ? AND state = ?",
                 Long.class,
@@ -209,7 +203,12 @@ public class AttemptExpiryService {
                 : ((Number) row.get("start_journal_id")).longValue();
 
         Long releaseJournalId = null;
-        if (startJournalId != null && survey.getApprovalHoldId() != null) {
+        if (startJournalId != null) {
+            if (survey.getApprovalHoldId() == null) {
+                throw new IllegalStateException(
+                        "Cannot release reserved attempt #" + attemptId + ": survey #" + survey.getId() + " has null approval_hold_id"
+                );
+            }
             releaseJournalId = walletService.releaseAttemptBudget(
                     survey.getCreatorId(),
                     survey.getId(),
@@ -253,7 +252,7 @@ public class AttemptExpiryService {
         meta.put("source", source);
         auditLogService.record(
                 "SURVEY_ATTEMPT_EXPIRED",
-                studentId,
+                null,
                 studentId,
                 "Survey attempt expired after TTL; slot and budget released",
                 "system",
