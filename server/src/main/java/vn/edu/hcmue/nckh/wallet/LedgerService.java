@@ -63,12 +63,15 @@ public class LedgerService {
     public static final String ACCOUNT_MOCK_CASH_SOURCE = "mock_cash_source";
     public static final String ACCOUNT_CREATOR_AVAILABLE = "creator_available";
     public static final String ACCOUNT_SURVEY_FREE = "survey_free";
+    public static final String ACCOUNT_ATTEMPT_RESERVED = "attempt_reserved";
     public static final String ACCOUNT_STUDENT_AVAILABLE = "student_available";
     public static final String ACCOUNT_STUDENT_WITHDRAWING = "student_withdrawing";
     public static final String ACCOUNT_PLATFORM_REVENUE = "platform_revenue";
 
     public static final String EVENT_TEST_CREDIT = "TEST_CREDIT";
     public static final String EVENT_HOLD_BUDGET = "HOLD_BUDGET";
+    public static final String EVENT_ATTEMPT_RESERVE = "ATTEMPT_RESERVE";
+    public static final String EVENT_ATTEMPT_RELEASE = "ATTEMPT_RELEASE";
     public static final String EVENT_REWARD = "REWARD";
     public static final String EVENT_WITHDRAWAL_REQUEST = "WITHDRAWAL_REQUEST";
     public static final String EVENT_COMPENSATING_REVERSAL = "COMPENSATING_REVERSAL";
@@ -817,6 +820,223 @@ public class LedgerService {
         }
 
         return loadJournalById(journalId);
+    }
+
+    /**
+     * Atomically reserves P VND from a survey's active hold when a student starts an attempt (S4-01).
+     * Reclassifies escrow from survey_free -> attempt_reserved while keeping wallets.pending_balance unchanged.
+     * Caller MUST already hold the parent surveys row lock to preserve canonical lock ordering:
+     * surveys -> participations -> attempts -> wallets (id ASC) -> wallet_holds.
+     */
+    @Transactional
+    public long reserveAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long studentId,
+            String attemptRef,
+            String surveyTitle
+    ) {
+        if (pricePerResponseVnd <= 0L) {
+            throw new BusinessException("Giá tạm giữ cho lượt làm phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        assertSimulatedBookOnly(BOOK_SIMULATED);
+
+        ensureWalletRowExists(creatorId);
+        WalletRow creatorWallet = lockWalletByUserId(creatorId);
+        assertWalletBookMatches(creatorWallet, BOOK_SIMULATED);
+
+        List<Map<String, Object>> holds = jdbcTemplate.queryForList(
+                """
+                SELECT id, wallet_id, survey_id, amount_vnd, remaining_vnd, status
+                FROM wallet_holds
+                WHERE id = ? AND book_code = ? AND survey_id = ?
+                FOR UPDATE
+                """,
+                holdId,
+                BOOK_SIMULATED,
+                surveyId
+        );
+        if (holds.isEmpty()) {
+            throw new BusinessException(
+                    "Không tìm thấy khoản tạm giữ ngân sách của khảo sát.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+        Map<String, Object> hold = holds.get(0);
+        long holdWalletId = ((Number) hold.get("wallet_id")).longValue();
+        String holdStatus = (String) hold.get("status");
+        long holdRemaining = ((Number) hold.get("remaining_vnd")).longValue();
+        if (holdWalletId != creatorWallet.id() || !"ACTIVE".equals(holdStatus)) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách của khảo sát không còn hiệu lực.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+        if (holdRemaining < pricePerResponseVnd) {
+            throw new BusinessException(
+                    "Ngân sách khả dụng của khảo sát không đủ để giữ suất mới.",
+                    HttpStatus.CONFLICT,
+                    "INSUFFICIENT_SURVEY_HOLD"
+            );
+        }
+
+        // Keep wallet_holds.status = 'ACTIVE' even when remaining_vnd reaches 0 so expired/abandoned attempts can return funds cleanly.
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallet_holds
+                SET remaining_vnd = remaining_vnd - ?,
+                    updated_at = clock_timestamp()
+                WHERE id = ?
+                  AND book_code = ?
+                  AND survey_id = ?
+                  AND status = 'ACTIVE'
+                  AND remaining_vnd >= ?
+                """,
+                pricePerResponseVnd,
+                holdId,
+                BOOK_SIMULATED,
+                surveyId,
+                pricePerResponseVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException(
+                    "Ngân sách khả dụng của khảo sát không đủ để giữ suất mới.",
+                    HttpStatus.CONFLICT,
+                    "INSUFFICIENT_SURVEY_HOLD"
+            );
+        }
+
+        String referenceCode = generateReferenceCode("RSV");
+        String description = truncate(
+                "Tạm giữ suất lượt làm " + attemptRef + " (khảo sát #" + surveyId + ": " + (surveyTitle == null ? "" : surveyTitle) + ")",
+                MAX_REASON_LENGTH
+        );
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(creatorWallet.id(), ACCOUNT_SURVEY_FREE, DIRECTION_DEBIT, pricePerResponseVnd, creatorWallet.pendingBalance(), surveyId),
+                new LedgerEntrySpec(creatorWallet.id(), ACCOUNT_ATTEMPT_RESERVED, DIRECTION_CREDIT, pricePerResponseVnd, creatorWallet.pendingBalance(), surveyId)
+        );
+        return postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_ATTEMPT_RESERVE,
+                referenceCode,
+                null,
+                null,
+                null,
+                studentId,
+                description,
+                entries
+        );
+    }
+
+    /**
+     * Atomically releases P VND from attempt_reserved back to survey_free when an attempt expires or is abandoned (S4-01).
+     * Caller MUST already hold the parent surveys and attempts row locks to preserve canonical lock ordering.
+     */
+    @Transactional
+    public long releaseAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String reason
+    ) {
+        if (pricePerResponseVnd <= 0L) {
+            throw new BusinessException("Số tiền hoàn giữ suất phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        assertSimulatedBookOnly(BOOK_SIMULATED);
+
+        ensureWalletRowExists(creatorId);
+        WalletRow creatorWallet = lockWalletByUserId(creatorId);
+        assertWalletBookMatches(creatorWallet, BOOK_SIMULATED);
+
+        List<Map<String, Object>> holds = jdbcTemplate.queryForList(
+                """
+                SELECT id, wallet_id, survey_id, amount_vnd, remaining_vnd, status
+                FROM wallet_holds
+                WHERE id = ? AND book_code = ? AND survey_id = ?
+                FOR UPDATE
+                """,
+                holdId,
+                BOOK_SIMULATED,
+                surveyId
+        );
+        if (holds.isEmpty()) {
+            throw new BusinessException(
+                    "Không tìm thấy khoản tạm giữ ngân sách của khảo sát.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+        Map<String, Object> hold = holds.get(0);
+        long holdWalletId = ((Number) hold.get("wallet_id")).longValue();
+        String holdStatus = (String) hold.get("status");
+        long holdAmount = ((Number) hold.get("amount_vnd")).longValue();
+        long holdRemaining = ((Number) hold.get("remaining_vnd")).longValue();
+        final long nextRemaining;
+        try {
+            nextRemaining = Math.addExact(holdRemaining, pricePerResponseVnd);
+        } catch (ArithmeticException ex) {
+            throw new BusinessException("Giá trị hoàn giữ suất vượt quá giới hạn tính toán hợp lệ.", HttpStatus.CONFLICT, "AMOUNT_OVERFLOW");
+        }
+        if (holdWalletId != creatorWallet.id() || "RELEASED".equals(holdStatus) || nextRemaining > holdAmount) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách không hợp lệ để hoàn giữ suất.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE wallet_holds
+                SET remaining_vnd = remaining_vnd + ?,
+                    status = CASE WHEN status = 'SETTLED' THEN 'ACTIVE' ELSE status END,
+                    updated_at = clock_timestamp()
+                WHERE id = ?
+                  AND book_code = ?
+                  AND survey_id = ?
+                  AND remaining_vnd + ? <= amount_vnd
+                """,
+                pricePerResponseVnd,
+                holdId,
+                BOOK_SIMULATED,
+                surveyId,
+                pricePerResponseVnd
+        );
+        if (updated != 1) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách không hợp lệ để hoàn giữ suất.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+
+        String referenceCode = generateReferenceCode("REL");
+        String description = truncate(
+                "Hoàn suất lượt làm " + attemptRef + " (" + (reason == null ? "released" : reason) + ")",
+                MAX_REASON_LENGTH
+        );
+        List<LedgerEntrySpec> entries = List.of(
+                new LedgerEntrySpec(creatorWallet.id(), ACCOUNT_ATTEMPT_RESERVED, DIRECTION_DEBIT, pricePerResponseVnd, creatorWallet.pendingBalance(), surveyId),
+                new LedgerEntrySpec(creatorWallet.id(), ACCOUNT_SURVEY_FREE, DIRECTION_CREDIT, pricePerResponseVnd, creatorWallet.pendingBalance(), surveyId)
+        );
+        return postJournalAndEntries(
+                BOOK_SIMULATED,
+                EVENT_ATTEMPT_RELEASE,
+                referenceCode,
+                null,
+                null,
+                null,
+                actorUserId,
+                description,
+                entries
+        );
     }
 
     @Transactional

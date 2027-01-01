@@ -62,6 +62,48 @@ public class WalletService {
     }
 
     @Transactional
+    public long reserveAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long studentId,
+            String attemptRef,
+            String surveyTitle
+    ) {
+        return ledgerService.reserveAttemptBudget(
+                creatorId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                studentId,
+                attemptRef,
+                surveyTitle
+        );
+    }
+
+    @Transactional
+    public long releaseAttemptBudget(
+            long creatorId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String reason
+    ) {
+        return ledgerService.releaseAttemptBudget(
+                creatorId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                reason
+        );
+    }
+
+    @Transactional
     public void requestWithdrawal(Long userId, long amount, String bankInfo, String idempotencyKey) {
         ledgerService.requestWithdrawal(userId, amount, bankInfo, idempotencyKey);
     }

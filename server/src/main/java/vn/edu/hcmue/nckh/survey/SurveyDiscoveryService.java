@@ -172,7 +172,9 @@ public class SurveyDiscoveryService {
         );
         long totalElements = total == null ? 0L : total;
 
-        List<Object> dataParams = new ArrayList<>(params);
+        List<Object> dataParams = new ArrayList<>();
+        dataParams.add(Timestamp.from(opNow));
+        dataParams.addAll(params);
         dataParams.add(safeSize);
         dataParams.add(offset);
 
@@ -187,6 +189,7 @@ public class SurveyDiscoveryService {
                        s.duration_minutes,
                        s.target_responses,
                        s.current_responses,
+                       (SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?) AS active_attempts,
                        s.reward_per_response,
                        s.pricing_tier,
                        s.status,
@@ -235,7 +238,14 @@ public class SurveyDiscoveryService {
 
         User freshUser = loadFreshUser(principal.getId());
         Instant opNow = getDbNow();
-        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, freshUser, opNow);
+        Integer activeAttemptsObj = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND state = 'ATT_STARTED' AND expires_at > ?",
+                Integer.class,
+                surveyId,
+                Timestamp.from(opNow)
+        );
+        int activeAttempts = activeAttemptsObj == null ? 0 : activeAttemptsObj;
+        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, freshUser, opNow, activeAttempts);
 
         DisplayMetadata display = loadDisplayMetadata(surveyId);
         return SurveyResponse.from(
@@ -355,7 +365,8 @@ public class SurveyDiscoveryService {
         where.append(" AND s.creator_id <> ?");
         params.add(user.getId());
 
-        where.append(" AND s.current_responses < s.target_responses");
+        where.append(" AND (s.current_responses + (SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?)) < s.target_responses");
+        params.add(Timestamp.from(opNow));
 
         where.append(" AND (s.deadline_at IS NULL OR s.deadline_at > ?)");
         params.add(Timestamp.from(opNow));
@@ -559,6 +570,7 @@ public class SurveyDiscoveryService {
         String status = rs.getString("status");
         int targetResponses = rs.getInt("target_responses");
         int currentResponses = rs.getInt("current_responses");
+        int activeAttempts = rs.getInt("active_attempts");
         Instant deadlineAt = getInstant(rs, "deadline_at");
         String targetFaculty = rs.getString("target_faculty");
         String targetMajor = rs.getString("target_major");
@@ -570,6 +582,7 @@ public class SurveyDiscoveryService {
                 status,
                 targetResponses,
                 currentResponses,
+                activeAttempts,
                 deadlineAt,
                 targetFaculty,
                 targetMajor,

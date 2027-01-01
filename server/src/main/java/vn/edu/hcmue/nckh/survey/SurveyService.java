@@ -670,7 +670,15 @@ public class SurveyService {
                 .orElseThrow(() -> new BusinessException("Không tìm thấy người dùng", HttpStatus.NOT_FOUND, "USER_NOT_FOUND"));
 
         Instant opNow = getDbNow();
-        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow);
+        Integer otherActiveAttemptsObj = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND student_id <> ? AND state = 'ATT_STARTED' AND expires_at > ?",
+                Integer.class,
+                surveyId,
+                studentId,
+                Timestamp.from(opNow)
+        );
+        int otherActiveAttempts = otherActiveAttemptsObj == null ? 0 : otherActiveAttemptsObj;
+        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, otherActiveAttempts);
 
         if (!"ACTIVE".equalsIgnoreCase(survey.getStatus())) {
             throw new BusinessException(
