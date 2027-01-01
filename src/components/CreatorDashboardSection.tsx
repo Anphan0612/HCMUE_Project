@@ -141,7 +141,8 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
 
   const [data, setData] = useState<CreatorDashboardData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [cancellingSurveyId, setCancellingSurveyId] = useState<number | null>(null);
   const [confirmCancelSurveyId, setConfirmCancelSurveyId] = useState<number | null>(null);
   const [confirmPauseSurveyId, setConfirmPauseSurveyId] = useState<number | null>(null);
@@ -151,7 +152,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const loadDashboard = useCallback(async () => {
     const seq = ++reqSeqRef.current;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const result = await fetchCreatorDashboard({
         page,
@@ -175,7 +176,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         onSessionExpiredRef.current();
         return;
       }
-      setError(err instanceof Error ? err.message : 'Không thể tải dashboard người đăng.');
+      setLoadError(err instanceof Error ? err.message : 'Không thể tải dashboard người đăng.');
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false);
@@ -197,7 +198,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   };
 
   const handleCancelSurvey = async (item: CreatorSurveyDashboardItem) => {
-    setError(null);
+    setActionError(null);
     onNoticeRef.current(null);
     setConfirmCancelSurveyId(null);
     setCancellingSurveyId(item.id);
@@ -212,7 +213,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         onSessionExpiredRef.current();
         return;
       }
-      setError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
+      setActionError(err instanceof Error ? err.message : 'Không thể hủy khảo sát.');
     } finally {
       if (mountedRef.current) {
         setCancellingSurveyId(null);
@@ -221,7 +222,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   };
 
   const handlePauseSurvey = async (item: CreatorSurveyDashboardItem) => {
-    setError(null);
+    setActionError(null);
     onNoticeRef.current(null);
     setConfirmPauseSurveyId(null);
     setBusySurveyId(item.id);
@@ -236,7 +237,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         onSessionExpiredRef.current();
         return;
       }
-      setError(err instanceof Error ? err.message : 'Không thể tạm dừng khảo sát.');
+      setActionError(err instanceof Error ? err.message : 'Không thể tạm dừng khảo sát.');
     } finally {
       if (mountedRef.current) {
         setBusySurveyId(null);
@@ -245,7 +246,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   };
 
   const handleResumeSurvey = async (item: CreatorSurveyDashboardItem) => {
-    setError(null);
+    setActionError(null);
     onNoticeRef.current(null);
     setBusySurveyId(item.id);
     try {
@@ -259,7 +260,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         onSessionExpiredRef.current();
         return;
       }
-      setError(err instanceof Error ? err.message : 'Không thể mở lại khảo sát.');
+      setActionError(err instanceof Error ? err.message : 'Không thể mở lại khảo sát.');
     } finally {
       if (mountedRef.current) {
         setBusySurveyId(null);
@@ -404,12 +405,18 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
         </div>
       )}
 
-      {error ? (
+      {actionError && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
-          {error}
+          {actionError}
+        </div>
+      )}
+
+      {loadError ? (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
+          {loadError}
         </div>
       ) : !paged || paged.items.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-600">
+        <div role={loading ? 'status' : undefined} className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-600">
           {loading
             ? 'Đang tải danh sách khảo sát...'
             : 'Không có khảo sát nào khớp bộ lọc. Nhấn "Tạo bản nháp" để bắt đầu.'}
@@ -479,7 +486,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
                     {item.targetAcademicYear ? `Năm ${item.targetAcademicYear}` : 'Mọi năm'}
                   </div>
 
-                  {item.status === 'ACTIVE' && item.approvalHoldId != null && (
+                  {(item.status === 'ACTIVE' || item.status === 'PAUSED') && item.approvalHoldId != null && (
                     <p className="text-[11px] font-medium text-emerald-800 tabular-nums">
                       Đã duyệt · Hold #{item.approvalHoldId} ({item.holdRemainingVnd != null ? formatVnd(item.holdRemainingVnd) : '—'})
                     </p>

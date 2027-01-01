@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.common.exception.GlobalExceptionHandler;
 import vn.edu.hcmue.nckh.pricing.PricingConfigService;
 import vn.edu.hcmue.nckh.pricing.PricingQuote;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
@@ -414,6 +415,13 @@ public class SurveyService {
                     SurveyEligibilityEvaluator.BLOCK_DEADLINE_PASSED
             );
         }
+        if (survey.getCurrentResponses() >= survey.getTargetResponses()) {
+            throw new BusinessException(
+                    "Khảo sát đã thu thập đủ số lượng mẫu yêu cầu.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_FULL
+            );
+        }
 
         survey.setStatus("PAUSED");
         survey.setPausedAt(opNow);
@@ -513,6 +521,15 @@ public class SurveyService {
 
         requireSurveyOwner(survey, actorUserId);
 
+        if (request != null && !request.unknownFields().isEmpty()) {
+            String field = GlobalExceptionHandler.sanitizeFieldName(request.unknownFields().get(0));
+            throw new BusinessException(
+                    "Trường '" + field + "' không được hỗ trợ khi gia hạn hạn chót (không thể thay đổi giá, số mẫu hoặc ngân sách).",
+                    HttpStatus.BAD_REQUEST,
+                    "UNSUPPORTED_FIELD"
+            );
+        }
+
         if (!"ACTIVE".equals(survey.getStatus()) && !"PAUSED".equals(survey.getStatus())) {
             throw new BusinessException(
                     "Chỉ có thể gia hạn hạn chót khi khảo sát đang ở trạng thái Đang mở (ACTIVE) hoặc Tạm dừng (PAUSED).",
@@ -608,14 +625,18 @@ public class SurveyService {
                     "SURVEY_HOLD_NOT_CONFIGURED"
             );
         }
+        // Lock ONLY wallet_holds (FOR UPDATE OF wh) while verifying creator wallet ownership
+        // to preserve canonical lock order: surveys -> wallet_holds (subsequence of surveys -> wallets -> wallet_holds).
         long[] holdState = jdbcTemplate.query(
                 """
-                SELECT remaining_vnd, CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END
-                FROM wallet_holds
-                WHERE id = ? AND book_code = 'SIMULATED' AND survey_id = ?
-                FOR UPDATE
+                SELECT wh.remaining_vnd, CASE WHEN wh.status = 'ACTIVE' THEN 1 ELSE 0 END
+                FROM wallet_holds wh
+                JOIN wallets w ON w.id = wh.wallet_id AND w.user_id = ? AND w.book_code = 'SIMULATED'
+                WHERE wh.id = ? AND wh.book_code = 'SIMULATED' AND wh.survey_id = ?
+                FOR UPDATE OF wh
                 """,
                 rs -> rs.next() ? new long[] { rs.getLong(1), rs.getLong(2) } : null,
+                survey.getCreatorId(),
                 holdId,
                 survey.getId()
         );

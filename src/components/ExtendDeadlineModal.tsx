@@ -18,7 +18,9 @@ interface ExtendDeadlineModalProps {
 function toDatetimeLocalValue(iso: string | null | undefined): string {
   const base = iso ? new Date(iso) : new Date();
   const fallback = Number.isNaN(base.getTime()) ? new Date() : base;
-  const shifted = new Date(fallback.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const maxAllowed = Date.now() + 179 * 24 * 60 * 60 * 1000;
+  const shiftedMs = Math.min(fallback.getTime() + 7 * 24 * 60 * 60 * 1000, maxAllowed);
+  const shifted = new Date(shiftedMs);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${shifted.getFullYear()}-${pad(shifted.getMonth() + 1)}-${pad(shifted.getDate())}T${pad(shifted.getHours())}:${pad(shifted.getMinutes())}`;
 }
@@ -49,6 +51,7 @@ export const ExtendDeadlineModal: React.FC<ExtendDeadlineModalProps> = ({
 
   const titleId = useId();
   const deadlineInputId = useId();
+  const deadlineHelpId = useId();
   const reasonInputId = useId();
 
   const [newDeadlineLocal, setNewDeadlineLocal] = useState('');
@@ -79,7 +82,7 @@ export const ExtendDeadlineModal: React.FC<ExtendDeadlineModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!survey) return;
+    if (!survey || submitting) return;
 
     if (!newDeadlineLocal) {
       setError('Vui lòng chọn hạn chót mới.');
@@ -90,8 +93,13 @@ export const ExtendDeadlineModal: React.FC<ExtendDeadlineModalProps> = ({
       setError('Định dạng ngày giờ hạn chót mới không hợp lệ.');
       return;
     }
-    if (parsed.getTime() <= Date.now() + 60 * 60 * 1000) {
+    const nowMs = Date.now();
+    if (parsed.getTime() <= nowMs + 60 * 60 * 1000) {
       setError('Hạn chót mới phải sau thời điểm hiện tại ít nhất 1 giờ.');
+      return;
+    }
+    if (parsed.getTime() > nowMs + 180 * 24 * 60 * 60 * 1000) {
+      setError('Hạn chót mới không được quá 180 ngày kể từ hôm nay.');
       return;
     }
     if (survey.deadlineAt) {
@@ -169,9 +177,9 @@ export const ExtendDeadlineModal: React.FC<ExtendDeadlineModalProps> = ({
               <div className="space-y-1">
                 <p className="font-semibold">Gia hạn không thay đổi điều khoản tài chính (J0):</p>
                 <p className="text-[11px] leading-relaxed">
-                  Đơn giá <strong>{formatVnd(survey.pricePerResponse)}</strong> (bậc {survey.pricingTier ?? '?'} · v{survey.pricingConfigVersion ?? '?'}),
+                  Đơn giá <strong>{formatVnd(survey.pricePerResponse)}</strong> (bậc {survey.pricingTier ?? '—'} · v{survey.pricingConfigVersion ?? '—'}),
                   số mẫu mục tiêu <strong>{survey.targetResponses}</strong> và ngân sách đang tạm giữ{' '}
-                  <strong>{formatVnd(survey.holdRemainingVnd ?? survey.totalBudget)}</strong> sẽ được <strong>giữ nguyên</strong>.
+                  <strong>{survey.holdRemainingVnd != null ? formatVnd(survey.holdRemainingVnd) : '—'}</strong> sẽ được <strong>giữ nguyên</strong>.
                 </p>
               </div>
             </div>
@@ -186,17 +194,19 @@ export const ExtendDeadlineModal: React.FC<ExtendDeadlineModalProps> = ({
 
             <div className="space-y-1.5">
               <label htmlFor={deadlineInputId} className="block font-semibold text-slate-800">
-                Hạn chót mới <span className="text-rose-600">*</span>
+                Hạn chót mới (giờ địa phương) <span className="text-rose-600">*</span>
               </label>
               <input
                 id={deadlineInputId}
                 type="datetime-local"
                 required
+                aria-invalid={Boolean(error)}
+                aria-describedby={deadlineHelpId}
                 value={newDeadlineLocal}
                 onChange={(e) => setNewDeadlineLocal(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 focus:ring-1 focus:ring-indigo-900"
               />
-              <p className="text-[11px] text-slate-500">
+              <p id={deadlineHelpId} className="text-[11px] text-slate-500">
                 Phải sau hạn hiện tại, sau thời điểm hiện tại ít nhất 1 giờ và không quá 180 ngày.
               </p>
             </div>

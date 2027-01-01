@@ -444,7 +444,7 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_ACTIVE"));
 
-        // 7. Reject unknown fields (cannot mutate targetResponses/totalBudget) and invalid dates
+        // 7. Reject unknown fields (cannot mutate targetResponses/totalBudget/pricePerResponse) and invalid dates
         Instant extendedDeadline1 = Instant.now().plus(Duration.ofDays(10));
         mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
                         .cookie(xsrf, creatorSession)
@@ -458,7 +458,31 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
                         .cookie(xsrf, creatorSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + extendedDeadline1 + "\",\"totalBudget\":100000,\"pricePerResponse\":9000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_FIELD"));
+
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + initialDeadline + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("NEW_DEADLINE_MUST_BE_LATER"));
+
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"newDeadlineAt\":\"" + initialDeadline.minus(Duration.ofHours(1)) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("NEW_DEADLINE_MUST_BE_LATER"));
+
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + Instant.now().plus(Duration.ofMinutes(30)) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("NEW_DEADLINE_MUST_BE_LATER"));
 
@@ -469,6 +493,21 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
                         .content("{\"newDeadlineAt\":\"" + Instant.now().plus(Duration.ofDays(200)) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_DEADLINE"));
+
+        // Pause when already PAUSED -> 409 SURVEY_NOT_ACTIVE; creator still views own PAUSED detail
+        mvc.perform(post("/api/surveys/" + surveyId + "/pause")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_ACTIVE"));
+        mvc.perform(get("/api/surveys/" + surveyId).cookie(creatorSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PAUSED"))
+                .andExpect(jsonPath("$.data.pausedAt").isNotEmpty());
+        mvc.perform(get("/api/surveys/creator/surveys/" + surveyId).cookie(creatorSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PAUSED"))
+                .andExpect(jsonPath("$.data.pausedAt").isNotEmpty());
 
         // 8. Valid extend-deadline while PAUSED preserves v1 snapshot, targetResponses, and hold (J0)
         mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
@@ -535,6 +574,21 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
         assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'", Long.class, surveyId))
                 .isEqualTo(V1_FEE);
 
+        // Non-owner student MUST NOT see lifecycle metadata (pausedAt/resumedAt/deadlineExtendedAt/deadlineExtensionCount)
+        mvc.perform(get("/api/surveys/" + surveyId).cookie(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pausedAt").doesNotExist())
+                .andExpect(jsonPath("$.data.resumedAt").doesNotExist())
+                .andExpect(jsonPath("$.data.deadlineExtendedAt").doesNotExist())
+                .andExpect(jsonPath("$.data.deadlineExtensionCount").doesNotExist());
+
+        // Global double-entry balance invariant: SUM(DEBIT) == SUM(CREDIT)
+        Long totalDebit = jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE direction = 'DEBIT'", Long.class);
+        Long totalCredit = jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE direction = 'CREDIT'", Long.class);
+        assertThat(totalDebit).isEqualTo(totalCredit);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ledger_journals", Long.class))
+                .isEqualTo(journalCountBeforeLifecycleOps + 1);
+
         // 11. Audit logs recorded cleanly without leaking secretCompletionCode
         List<String> actions = jdbc.queryForList(
                 "SELECT action FROM audit_logs WHERE action IN ('SURVEY_PAUSED', 'SURVEY_RESUMED', 'SURVEY_DEADLINE_EXTENDED') ORDER BY id",
@@ -553,22 +607,37 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
     @Test
     void enforcesZeroIdorStateGuardsExpiredFullNoHoldConcurrentPauseRaceAndV12Constraint() throws Exception {
         provisionAdmin();
+        Cookie xsrf = fetchCsrfCookie();
         Cookie pendingAdmin = loginAdminStep1();
+
+        // Auth & MFA boundaries BEFORE enrollAdminMfa rotates/revokes pendingAdmin!
+        mvc.perform(post("/api/surveys/1/pause").cookie(xsrf).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+        mvc.perform(post("/api/surveys/1/extend-deadline")
+                        .cookie(xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + Instant.now().plus(Duration.ofDays(5)) + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+        mvc.perform(post("/api/surveys/1/resume").cookie(xsrf, pendingAdmin).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+        mvc.perform(post("/api/surveys/1/extend-deadline")
+                        .cookie(xsrf, pendingAdmin)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + Instant.now().plus(Duration.ofDays(5)) + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
+
         Cookie adminSession = enrollAdminMfa(pendingAdmin);
         Cookie creatorSession = loginStudent("guard-creator@example.invalid", "Guard Creator");
         Cookie otherStudentSession = loginStudent("guard-other@example.invalid", "Other Student");
         Cookie respondentSession = loginStudent("guard-resp@example.invalid", "Respondent");
         User creator = userRepository.findByEmail("guard-creator@example.invalid").orElseThrow();
         User respondent = userRepository.findByEmail("guard-resp@example.invalid").orElseThrow();
-        Cookie xsrf = fetchCsrfCookie();
-
-        // Auth & MFA boundaries
-        mvc.perform(post("/api/surveys/1/pause").cookie(xsrf).header("X-XSRF-TOKEN", xsrf.getValue()))
-                .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
-        mvc.perform(post("/api/surveys/1/resume").cookie(xsrf, pendingAdmin).header("X-XSRF-TOKEN", xsrf.getValue()))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("MFA_REQUIRED"));
 
         seedSimulatedCredit(xsrf, adminSession, creator.getId(), SEED_CREDIT);
         long surveyId = createDraftSubmitAndApprove(
@@ -682,6 +751,8 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
         }
 
         // Expired PAUSED survey cannot resume or extend
+        Instant futureDeadline = Instant.now().plus(Duration.ofDays(30));
+        String futureExtendBody = "{\"newDeadlineAt\":\"" + futureDeadline + "\"}";
         jdbc.update("UPDATE surveys SET deadline_at = ? WHERE id = ?", Timestamp.from(Instant.now().minus(Duration.ofMinutes(10))), surveyId);
         mvc.perform(post("/api/surveys/" + surveyId + "/resume").cookie(xsrf, creatorSession).header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isConflict())
@@ -690,9 +761,99 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
                         .cookie(xsrf, creatorSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(futureBody))
+                        .content(futureExtendBody))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SURVEY_DEADLINE_PASSED"));
+
+        // M2: SURVEY_FULL guard on resume and extend-deadline
+        jdbc.update("UPDATE surveys SET deadline_at = ?, current_responses = target_responses WHERE id = ?", Timestamp.from(Instant.now().plus(Duration.ofDays(3))), surveyId);
+        mvc.perform(post("/api/surveys/" + surveyId + "/resume").cookie(xsrf, creatorSession).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_FULL"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(futureExtendBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_FULL"));
+
+        // M2: INSUFFICIENT_SURVEY_HOLD & SURVEY_HOLD_NOT_ACTIVE guards
+        jdbc.update("UPDATE surveys SET current_responses = 0 WHERE id = ?", surveyId);
+        Long holdId = jdbc.queryForObject("SELECT approval_hold_id FROM surveys WHERE id = ?", Long.class, surveyId);
+        jdbc.update("UPDATE wallet_holds SET remaining_vnd = ? WHERE id = ?", V1_PRICE - 1L, holdId);
+        mvc.perform(post("/api/surveys/" + surveyId + "/resume").cookie(xsrf, creatorSession).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_SURVEY_HOLD"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(futureExtendBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_SURVEY_HOLD"));
+
+        jdbc.update("UPDATE wallet_holds SET remaining_vnd = ?, status = 'RELEASED' WHERE id = ?", HOLD_TOTAL, holdId);
+        mvc.perform(post("/api/surveys/" + surveyId + "/resume").cookie(xsrf, creatorSession).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_HOLD_NOT_ACTIVE"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(futureExtendBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_HOLD_NOT_ACTIVE"));
+
+        // M2: SURVEY_HOLD_NOT_CONFIGURED (legacy PAUSED row with approval_hold_id = NULL)
+        Long noHoldPausedId = jdbc.queryForObject(
+                """
+                INSERT INTO surveys (
+                    creator_id, title, external_form_url, duration_minutes, target_responses, current_responses,
+                    price_per_response, reward_per_response, platform_fee_per_response, total_budget,
+                    pricing_tier, pricing_config_version, reward_rate_bps_snapshot, status, deadline_at, created_at, updated_at
+                )
+                VALUES (?, 'Legacy Paused No Hold', 'https://forms.example.invalid/no-hold', 5, 10, 0,
+                        5000, 3000, 2000, 50000, 'S', 1, 6000, 'PAUSED', ?, clock_timestamp(), clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                creator.getId(),
+                Timestamp.from(Instant.now().plus(Duration.ofDays(3)))
+        );
+        mvc.perform(post("/api/surveys/" + noHoldPausedId + "/resume").cookie(xsrf, creatorSession).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_HOLD_NOT_CONFIGURED"));
+        mvc.perform(post("/api/surveys/" + noHoldPausedId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(futureExtendBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SURVEY_HOLD_NOT_CONFIGURED"));
+
+        // Also verify < opNow + 1h returns 400 INVALID_DEADLINE on a survey whose current deadline is null
+        Long nullDeadlinePausedId = jdbc.queryForObject(
+                """
+                INSERT INTO surveys (
+                    creator_id, title, external_form_url, duration_minutes, target_responses, current_responses,
+                    price_per_response, reward_per_response, platform_fee_per_response, total_budget,
+                    pricing_tier, pricing_config_version, reward_rate_bps_snapshot, status, deadline_at, created_at, updated_at
+                )
+                VALUES (?, 'Null Deadline Paused', 'https://forms.example.invalid/null-dl', 5, 10, 0,
+                        5000, 3000, 2000, 50000, 'S', 1, 6000, 'PAUSED', NULL, clock_timestamp(), clock_timestamp())
+                RETURNING id
+                """,
+                Long.class,
+                creator.getId()
+        );
+        mvc.perform(post("/api/surveys/" + nullDeadlinePausedId + "/extend-deadline")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newDeadlineAt\":\"" + Instant.now().plus(Duration.ofMinutes(30)) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_DEADLINE"));
 
         // V12 CHECK constraint rejects negative deadline_extension_count
         assertThatThrownBy(() -> jdbc.update("UPDATE surveys SET deadline_extension_count = -1 WHERE id = ?", draftId))

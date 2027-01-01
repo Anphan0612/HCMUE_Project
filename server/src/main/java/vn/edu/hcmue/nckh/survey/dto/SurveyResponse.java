@@ -142,10 +142,10 @@ public record SurveyResponse(
                 creatorDisplayName,
                 researchGroupName,
                 researchGroupAdvisor,
-                survey.getPausedAt(),
-                survey.getResumedAt(),
-                survey.getDeadlineExtendedAt(),
-                survey.getDeadlineExtensionCount()
+                includeSecretCode ? survey.getPausedAt() : null,
+                includeSecretCode ? survey.getResumedAt() : null,
+                includeSecretCode ? survey.getDeadlineExtendedAt() : null,
+                includeSecretCode ? survey.getDeadlineExtensionCount() : null
         );
     }
 }
