@@ -15,6 +15,7 @@ import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
 import vn.edu.hcmue.nckh.survey.dto.CreatorDashboardResponse;
 import vn.edu.hcmue.nckh.survey.dto.CreatorSurveyDashboardItemResponse;
+import vn.edu.hcmue.nckh.survey.dto.ExtendSurveyDeadlineRequest;
 import vn.edu.hcmue.nckh.survey.dto.SubmitSurveyForApprovalRequest;
 import vn.edu.hcmue.nckh.survey.dto.SurveyCatalogItemResponse;
 import vn.edu.hcmue.nckh.survey.dto.SurveyResponse;
@@ -238,6 +239,65 @@ public class SurveyController {
         return ResponseEntity.ok(ApiResponse.ok(
                 SurveyResponse.from(survey, true),
                 "Đã hủy khảo sát."
+        ));
+    }
+
+    @PostMapping("/{id}/pause")
+    @Operation(summary = "Chủ sở hữu tạm dừng khảo sát đang mở (ACTIVE -> PAUSED, không đổi ví/hold)")
+    public ResponseEntity<ApiResponse<SurveyResponse>> pauseSurvey(
+            @PathVariable Long id,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.pauseSurvey(
+                id,
+                principal.getId(),
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã tạm dừng khảo sát. Hệ thống tạm chặn các lượt tham gia mới."
+        ));
+    }
+
+    @PostMapping("/{id}/resume")
+    @Operation(summary = "Chủ sở hữu mở lại khảo sát đang tạm dừng (PAUSED -> ACTIVE, không đổi ví/hold)")
+    public ResponseEntity<ApiResponse<SurveyResponse>> resumeSurvey(
+            @PathVariable Long id,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.resumeSurvey(
+                id,
+                principal.getId(),
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã mở lại khảo sát để tiếp tục thu thập phản hồi."
+        ));
+    }
+
+    @PostMapping("/{id}/extend-deadline")
+    @Operation(summary = "Chủ sở hữu gia hạn hạn chót khảo sát ACTIVE/PAUSED (giữ nguyên giá, số mẫu và ngân sách đang giữ)")
+    public ResponseEntity<ApiResponse<SurveyResponse>> extendDeadline(
+            @PathVariable Long id,
+            @Valid @RequestBody ExtendSurveyDeadlineRequest request,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        Survey survey = surveyService.extendDeadline(
+                id,
+                principal.getId(),
+                request,
+                clientIpResolver.resolve(httpRequest)
+        );
+        return ResponseEntity.ok(ApiResponse.ok(
+                SurveyResponse.from(survey, true),
+                "Đã gia hạn hạn chót khảo sát. Bảng giá, số mẫu và ngân sách đang tạm giữ được giữ nguyên."
         ));
     }
 

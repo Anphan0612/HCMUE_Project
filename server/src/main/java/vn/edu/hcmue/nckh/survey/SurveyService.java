@@ -8,9 +8,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
+import vn.edu.hcmue.nckh.common.exception.GlobalExceptionHandler;
 import vn.edu.hcmue.nckh.pricing.PricingConfigService;
 import vn.edu.hcmue.nckh.pricing.PricingQuote;
 import vn.edu.hcmue.nckh.survey.dto.CreateSurveyRequest;
+import vn.edu.hcmue.nckh.survey.dto.ExtendSurveyDeadlineRequest;
 import vn.edu.hcmue.nckh.survey.dto.SubmitSurveyForApprovalRequest;
 import vn.edu.hcmue.nckh.user.ResearchGroup;
 import vn.edu.hcmue.nckh.user.ResearchGroupRepository;
@@ -22,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -384,6 +387,278 @@ public class SurveyService {
         );
 
         return saved;
+    }
+
+    /**
+     * Owner-only pause (ACTIVE -> PAUSED, J0: no wallet/hold mutation).
+     * Blocks catalog visibility and new submissions until resumed.
+     */
+    @Transactional
+    public Survey pauseSurvey(Long surveyId, Long actorUserId, String clientIp) {
+        Survey survey = surveyRepository.findByIdForUpdate(surveyId)
+                .orElseThrow(() -> new BusinessException("Không tìm thấy khảo sát", HttpStatus.NOT_FOUND, "SURVEY_NOT_FOUND"));
+
+        requireSurveyOwner(survey, actorUserId);
+
+        if (!"ACTIVE".equals(survey.getStatus())) {
+            throw new BusinessException(
+                    "Chỉ có thể tạm dừng khảo sát khi đang ở trạng thái Đang mở (ACTIVE).",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_NOT_ACTIVE
+            );
+        }
+
+        Instant opNow = getDbNow();
+        if (survey.getDeadlineAt() != null && !survey.getDeadlineAt().isAfter(opNow)) {
+            throw new BusinessException(
+                    "Khảo sát đã quá hạn chót thu thập nên không thể tạm dừng.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_DEADLINE_PASSED
+            );
+        }
+        if (survey.getCurrentResponses() >= survey.getTargetResponses()) {
+            throw new BusinessException(
+                    "Khảo sát đã thu thập đủ số lượng mẫu yêu cầu.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_FULL
+            );
+        }
+
+        survey.setStatus("PAUSED");
+        survey.setPausedAt(opNow);
+        survey.setUpdatedAt(opNow);
+        Survey saved = surveyRepository.saveAndFlush(survey);
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("surveyId", saved.getId());
+        meta.put("fromStatus", "ACTIVE");
+        meta.put("toStatus", "PAUSED");
+        meta.put("currentResponses", saved.getCurrentResponses());
+        meta.put("targetResponses", saved.getTargetResponses());
+        auditLogService.record(
+                "SURVEY_PAUSED",
+                actorUserId,
+                actorUserId,
+                "Survey paused by owner (J0)",
+                clientIp,
+                toJson(meta)
+        );
+
+        return saved;
+    }
+
+    /**
+     * Owner-only resume (PAUSED -> ACTIVE, J0: verifies active backing hold >= P without mutating it).
+     */
+    @Transactional
+    public Survey resumeSurvey(Long surveyId, Long actorUserId, String clientIp) {
+        Survey survey = surveyRepository.findByIdForUpdate(surveyId)
+                .orElseThrow(() -> new BusinessException("Không tìm thấy khảo sát", HttpStatus.NOT_FOUND, "SURVEY_NOT_FOUND"));
+
+        requireSurveyOwner(survey, actorUserId);
+
+        if (!"PAUSED".equals(survey.getStatus())) {
+            throw new BusinessException(
+                    "Chỉ có thể mở lại khảo sát khi đang ở trạng thái Tạm dừng (PAUSED).",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_NOT_PAUSED"
+            );
+        }
+
+        Instant opNow = getDbNow();
+        if (survey.getDeadlineAt() != null && !survey.getDeadlineAt().isAfter(opNow)) {
+            throw new BusinessException(
+                    "Khảo sát đã quá hạn chót thu thập nên không thể mở lại.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_DEADLINE_PASSED
+            );
+        }
+        if (survey.getCurrentResponses() >= survey.getTargetResponses()) {
+            throw new BusinessException(
+                    "Khảo sát đã thu thập đủ số lượng mẫu yêu cầu.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_FULL
+            );
+        }
+
+        requireActiveHoldForSlot(survey);
+
+        survey.setStatus("ACTIVE");
+        survey.setResumedAt(opNow);
+        survey.setUpdatedAt(opNow);
+        Survey saved = surveyRepository.saveAndFlush(survey);
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("surveyId", saved.getId());
+        meta.put("fromStatus", "PAUSED");
+        meta.put("toStatus", "ACTIVE");
+        meta.put("currentResponses", saved.getCurrentResponses());
+        meta.put("targetResponses", saved.getTargetResponses());
+        auditLogService.record(
+                "SURVEY_RESUMED",
+                actorUserId,
+                actorUserId,
+                "Survey resumed by owner (J0)",
+                clientIp,
+                toJson(meta)
+        );
+
+        return saved;
+    }
+
+    /**
+     * Owner-only deadline extension for ACTIVE or PAUSED surveys (J0).
+     * Never modifies pricing snapshot, targetResponses, totalBudget, or held budget.
+     */
+    @Transactional
+    public Survey extendDeadline(
+            Long surveyId,
+            Long actorUserId,
+            ExtendSurveyDeadlineRequest request,
+            String clientIp
+    ) {
+        Survey survey = surveyRepository.findByIdForUpdate(surveyId)
+                .orElseThrow(() -> new BusinessException("Không tìm thấy khảo sát", HttpStatus.NOT_FOUND, "SURVEY_NOT_FOUND"));
+
+        requireSurveyOwner(survey, actorUserId);
+
+        if (request != null && !request.unknownFields().isEmpty()) {
+            String field = GlobalExceptionHandler.sanitizeFieldName(request.unknownFields().get(0));
+            throw new BusinessException(
+                    "Trường '" + field + "' không được hỗ trợ khi gia hạn hạn chót (không thể thay đổi giá, số mẫu hoặc ngân sách).",
+                    HttpStatus.BAD_REQUEST,
+                    "UNSUPPORTED_FIELD"
+            );
+        }
+
+        if (!"ACTIVE".equals(survey.getStatus()) && !"PAUSED".equals(survey.getStatus())) {
+            throw new BusinessException(
+                    "Chỉ có thể gia hạn hạn chót khi khảo sát đang ở trạng thái Đang mở (ACTIVE) hoặc Tạm dừng (PAUSED).",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_NOT_EXTENDABLE"
+            );
+        }
+
+        Instant opNow = getDbNow();
+        if (survey.getDeadlineAt() != null && !survey.getDeadlineAt().isAfter(opNow)) {
+            throw new BusinessException(
+                    "Khảo sát đã quá hạn chót thu thập nên không thể gia hạn.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_DEADLINE_PASSED
+            );
+        }
+        if (survey.getCurrentResponses() >= survey.getTargetResponses()) {
+            throw new BusinessException(
+                    "Khảo sát đã thu thập đủ số lượng mẫu yêu cầu nên không thể gia hạn.",
+                    HttpStatus.CONFLICT,
+                    SurveyEligibilityEvaluator.BLOCK_FULL
+            );
+        }
+
+        Instant rawNewDeadlineAt = request == null ? null : request.newDeadlineAt();
+        if (rawNewDeadlineAt == null) {
+            throw new BusinessException(
+                    "Vui lòng chọn hạn chót mới hợp lệ.",
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_DEADLINE"
+            );
+        }
+        // Align to PostgreSQL TIMESTAMPTZ microsecond precision so sub-microsecond noise
+        // cannot masquerade as a later deadline than the persisted value.
+        Instant newDeadlineAt = rawNewDeadlineAt.truncatedTo(ChronoUnit.MICROS);
+        if (survey.getDeadlineAt() != null
+                && !newDeadlineAt.isAfter(survey.getDeadlineAt().truncatedTo(ChronoUnit.MICROS))) {
+            throw new BusinessException(
+                    "Hạn chót mới phải sau hạn chót hiện tại.",
+                    HttpStatus.BAD_REQUEST,
+                    "NEW_DEADLINE_MUST_BE_LATER"
+            );
+        }
+        SurveyValidationRules.validateOptionalDeadline(newDeadlineAt, opNow);
+
+        String trimmedReason = request.reason() == null ? null : request.reason().trim();
+        if (trimmedReason != null && trimmedReason.isEmpty()) {
+            trimmedReason = null;
+        }
+        if (trimmedReason != null && trimmedReason.length() > 500) {
+            throw new BusinessException(
+                    "Lý do gia hạn không được vượt quá 500 ký tự.",
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR"
+            );
+        }
+
+        requireActiveHoldForSlot(survey);
+
+        Instant previousDeadlineAt = survey.getDeadlineAt();
+        int nextCount = (survey.getDeadlineExtensionCount() == null ? 0 : survey.getDeadlineExtensionCount()) + 1;
+        survey.setDeadlineAt(newDeadlineAt);
+        survey.setDeadlineExtendedAt(opNow);
+        survey.setDeadlineExtensionCount(nextCount);
+        survey.setUpdatedAt(opNow);
+        Survey saved = surveyRepository.saveAndFlush(survey);
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("surveyId", saved.getId());
+        meta.put("status", saved.getStatus());
+        meta.put("previousDeadlineAt", previousDeadlineAt == null ? null : previousDeadlineAt.toString());
+        meta.put("newDeadlineAt", newDeadlineAt.toString());
+        meta.put("deadlineExtensionCount", nextCount);
+        meta.put("pricingConfigVersion", saved.getPricingConfigVersion());
+        meta.put("pricePerResponse", saved.getPricePerResponse());
+        meta.put("rewardPerResponse", saved.getRewardPerResponse());
+        meta.put("targetResponses", saved.getTargetResponses());
+        meta.put("totalBudget", saved.getTotalBudget());
+        auditLogService.record(
+                "SURVEY_DEADLINE_EXTENDED",
+                actorUserId,
+                actorUserId,
+                trimmedReason != null ? trimmedReason : "Survey deadline extended by owner (J0)",
+                clientIp,
+                toJson(meta)
+        );
+
+        return saved;
+    }
+
+    private void requireActiveHoldForSlot(Survey survey) {
+        Long holdId = survey.getApprovalHoldId();
+        if (holdId == null) {
+            throw new BusinessException(
+                    "Khảo sát chưa có khoản tạm giữ ngân sách hợp lệ.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_CONFIGURED"
+            );
+        }
+        // Lock ONLY wallet_holds (FOR UPDATE OF wh) while verifying creator wallet ownership
+        // to preserve canonical lock order: surveys -> wallet_holds (subsequence of surveys -> wallets -> wallet_holds).
+        long[] holdState = jdbcTemplate.query(
+                """
+                SELECT wh.remaining_vnd, CASE WHEN wh.status = 'ACTIVE' THEN 1 ELSE 0 END
+                FROM wallet_holds wh
+                JOIN wallets w ON w.id = wh.wallet_id AND w.user_id = ? AND w.book_code = 'SIMULATED'
+                WHERE wh.id = ? AND wh.book_code = 'SIMULATED' AND wh.survey_id = ?
+                FOR UPDATE OF wh
+                """,
+                rs -> rs.next() ? new long[] { rs.getLong(1), rs.getLong(2) } : null,
+                survey.getCreatorId(),
+                holdId,
+                survey.getId()
+        );
+        if (holdState == null || holdState[1] != 1L) {
+            throw new BusinessException(
+                    "Khoản tạm giữ ngân sách của khảo sát không còn hiệu lực.",
+                    HttpStatus.CONFLICT,
+                    "SURVEY_HOLD_NOT_ACTIVE"
+            );
+        }
+        if (holdState[0] < survey.getPricePerResponse()) {
+            throw new BusinessException(
+                    "Số dư tạm giữ của khảo sát không đủ cho lượt phản hồi tiếp theo.",
+                    HttpStatus.CONFLICT,
+                    "INSUFFICIENT_SURVEY_HOLD"
+            );
+        }
     }
 
     @Transactional

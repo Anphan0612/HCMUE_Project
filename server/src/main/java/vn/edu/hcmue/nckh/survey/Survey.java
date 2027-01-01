@@ -98,6 +98,18 @@ public class Survey {
     @Column(name = "cancelled_at")
     private Instant cancelledAt;
 
+    @Column(name = "paused_at")
+    private Instant pausedAt;
+
+    @Column(name = "resumed_at")
+    private Instant resumedAt;
+
+    @Column(name = "deadline_extended_at")
+    private Instant deadlineExtendedAt;
+
+    @Column(name = "deadline_extension_count", nullable = false)
+    private Integer deadlineExtensionCount = 0;
+
     @Column(name = "approved_at")
     private Instant approvedAt;
 
@@ -196,6 +208,14 @@ public class Survey {
     public void setQuoteConfirmedBudgetVnd(Long quoteConfirmedBudgetVnd) { this.quoteConfirmedBudgetVnd = quoteConfirmedBudgetVnd; }
     public Instant getCancelledAt() { return cancelledAt; }
     public void setCancelledAt(Instant cancelledAt) { this.cancelledAt = cancelledAt; }
+    public Instant getPausedAt() { return pausedAt; }
+    public void setPausedAt(Instant pausedAt) { this.pausedAt = pausedAt; }
+    public Instant getResumedAt() { return resumedAt; }
+    public void setResumedAt(Instant resumedAt) { this.resumedAt = resumedAt; }
+    public Instant getDeadlineExtendedAt() { return deadlineExtendedAt; }
+    public void setDeadlineExtendedAt(Instant deadlineExtendedAt) { this.deadlineExtendedAt = deadlineExtendedAt; }
+    public Integer getDeadlineExtensionCount() { return deadlineExtensionCount; }
+    public void setDeadlineExtensionCount(Integer deadlineExtensionCount) { this.deadlineExtensionCount = deadlineExtensionCount; }
     public Instant getApprovedAt() { return approvedAt; }
     public void setApprovedAt(Instant approvedAt) { this.approvedAt = approvedAt; }
     public Long getApprovedBy() { return approvedBy; }
