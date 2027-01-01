@@ -878,7 +878,8 @@ public class SurveyService {
                 pricePerResponse,
                 rewardPerResponse,
                 platformFee,
-                survey.getTitle()
+                survey.getTitle(),
+                otherActiveAttempts > 0
         );
     }
 

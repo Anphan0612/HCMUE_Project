@@ -807,17 +807,109 @@ class SurveyParticipationAttemptPostgreSqlIT {
         assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'", Long.class, surveyId))
                 .isEqualTo(V1_FEE);
 
-        // Abandon error states: already submitted -> 409 ATTEMPT_NOT_ACTIVE; mismatched surveyId -> 404 ATTEMPT_NOT_FOUND
+        // Abandon error states: already submitted -> 409 ATTEMPT_NOT_ACTIVE; real second survey mismatch -> 404 ATTEMPT_NOT_FOUND
+        long otherSurveyId = createAndApproveSurvey(
+                xsrf, creatorSession, adminSession,
+                "Khao sat thu hai cho ATTEMPT_NOT_FOUND",
+                null,
+                Instant.now().plus(Duration.ofDays(3))
+        );
         mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + attemptId + "/abandon")
                         .cookie(xsrf, studentSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ATTEMPT_NOT_ACTIVE"));
-        mvc.perform(post("/api/surveys/" + (surveyId + 999L) + "/attempts/" + attemptId + "/abandon")
+        mvc.perform(post("/api/surveys/" + otherSurveyId + "/attempts/" + attemptId + "/abandon")
                         .cookie(xsrf, studentSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue()))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("SURVEY_NOT_FOUND"));
+                .andExpect(jsonPath("$.errorCode").value("ATTEMPT_NOT_FOUND"));
+
+        // Ensure neither metadata_json nor reason leaks secretCompletionCode
+        List<String> leakedReason = jdbc.queryForList(
+                "SELECT reason FROM audit_logs WHERE reason LIKE ?",
+                String.class,
+                "%" + SECRET_CODE + "%"
+        );
+        assertThat(leakedReason).isEmpty();
+
+        assertGlobalLedgerBalanced();
+    }
+
+    @Test
+    void legacySubmitDrainingLastFreeSlotKeepsHoldActiveForConcurrentReservedAttempt() throws Exception {
+        provisionAdmin();
+        Cookie adminSession = enrollAdminMfa(loginAdminStep1());
+        Cookie xsrf = fetchCsrfCookie();
+        Cookie creatorSession = loginStudent("mr2-creator@example.invalid", "MR2 Creator");
+        Cookie reservedStudentSession = loginStudent("mr2-reserved@example.invalid", "MR2 Reserved");
+        Cookie legacyStudentSession = loginStudent("mr2-legacy@example.invalid", "MR2 Legacy");
+        User creator = userRepository.findByEmail("mr2-creator@example.invalid").orElseThrow();
+        User reservedStudent = userRepository.findByEmail("mr2-reserved@example.invalid").orElseThrow();
+        User legacyStudent = userRepository.findByEmail("mr2-legacy@example.invalid").orElseThrow();
+        seedSimulatedCredit(xsrf, adminSession, creator.getId(), SEED_CREDIT);
+
+        long surveyId = createAndApproveSurvey(
+                xsrf, creatorSession, adminSession,
+                "Khao sat tron reserved va legacy submit",
+                null,
+                Instant.now().plus(Duration.ofDays(3))
+        );
+        Long holdId = jdbc.queryForObject("SELECT approval_hold_id FROM surveys WHERE id = ?", Long.class, surveyId);
+
+        // Leave exactly 2 slots and 2*P remaining_vnd
+        jdbc.update("UPDATE surveys SET current_responses = 8 WHERE id = ?", surveyId);
+        jdbc.update("UPDATE wallet_holds SET remaining_vnd = ? WHERE id = ?", 2L * V1_PRICE, holdId);
+
+        // Student A reserves slot #9 (attempt_reserved=P, remaining_vnd=P, status=ACTIVE)
+        MvcResult startRes = mvc.perform(post("/api/surveys/" + surveyId + "/attempts/start")
+                        .cookie(xsrf, reservedStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"mr2-student-a\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        long attemptId = objectMapper.readTree(startRes.getResponse().getContentAsString()).at("/data/attemptId").asLong();
+        assertThat(jdbc.queryForObject("SELECT remaining_vnd FROM wallet_holds WHERE id = ?", Long.class, holdId))
+                .isEqualTo(V1_PRICE);
+        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE id = ?", String.class, holdId))
+                .isEqualTo("ACTIVE");
+
+        // Student B (no active attempt) submits directly into slot #10 -> remaining_vnd drops to 0, MUST stay ACTIVE!
+        mvc.perform(post("/api/surveys/" + surveyId + "/submit")
+                        .cookie(xsrf, legacyStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(legacyStudent.getId()))
+                        .param("completionCode", SECRET_CODE)
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT remaining_vnd FROM wallet_holds WHERE id = ?", Long.class, holdId))
+                .isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE id = ?", String.class, holdId))
+                .isEqualTo("ACTIVE");
+
+        // Student A submits their validly reserved attempt -> MUST succeed and flip hold to SETTLED
+        mvc.perform(post("/api/surveys/" + surveyId + "/submit")
+                        .cookie(xsrf, reservedStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .param("studentId", String.valueOf(reservedStudent.getId()))
+                        .param("completionCode", SECRET_CODE)
+                        .param("durationSeconds", "200"))
+                .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT state FROM attempts WHERE id = ?", String.class, attemptId))
+                .isEqualTo("ATT_SUBMITTED");
+        assertThat(jdbc.queryForObject("SELECT status FROM surveys WHERE id = ?", String.class, surveyId))
+                .isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE id = ?", String.class, holdId))
+                .isEqualTo("SETTLED");
+        assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, legacyStudent.getId()))
+                .isEqualTo(V1_REWARD);
+        assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, reservedStudent.getId()))
+                .isEqualTo(V1_REWARD);
+        assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(amount_vnd), 0) FROM ledger_entries WHERE survey_id = ? AND account_code = 'platform_revenue' AND direction = 'CREDIT'", Long.class, surveyId))
+                .isEqualTo(2L * V1_FEE);
 
         assertGlobalLedgerBalanced();
     }

@@ -49,6 +49,31 @@ public class WalletService {
             long platformFeePerResponseVnd,
             String surveyTitle
     ) {
+        settleSurveySubmissionFromHold(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                surveyTitle,
+                false
+        );
+    }
+
+    @Transactional
+    public void settleSurveySubmissionFromHold(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            String surveyTitle,
+            boolean hasMoreActiveAttempts
+    ) {
         ledgerService.settleSurveySubmissionFromHold(
                 creatorId,
                 studentId,
@@ -57,7 +82,8 @@ public class WalletService {
                 pricePerResponseVnd,
                 rewardPerResponseVnd,
                 platformFeePerResponseVnd,
-                surveyTitle
+                surveyTitle,
+                hasMoreActiveAttempts
         );
     }
 

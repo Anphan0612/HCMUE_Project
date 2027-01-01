@@ -263,7 +263,20 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       pendingIdemKeyRef.current = null;
       setAttemptNotice(message);
-      await refreshCatalogAndAttempt(targetSurveyId, seq);
+      try {
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
+      } catch (refreshErr) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+          return;
+        }
+        setAttemptError(
+          refreshErr instanceof Error
+            ? `Đã cập nhật lượt làm nhưng chưa tải lại được trạng thái mới nhất: ${refreshErr.message}`
+            : 'Đã cập nhật lượt làm nhưng chưa tải lại được trạng thái mới nhất.'
+        );
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
@@ -276,8 +289,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       setAttemptError(err instanceof Error ? err.message : 'Không thể bắt đầu lượt làm khảo sát.');
       try {
         await refreshCatalogAndAttempt(targetSurveyId, seq);
-      } catch {
-        // Keep primary action error visible
+      } catch (refreshErr) {
+        if (mountedRef.current && seq === reqSeqRef.current
+            && refreshErr instanceof AuthApiError
+            && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+        }
       }
     } finally {
       if (mountedRef.current && seq === reqSeqRef.current) {
@@ -300,7 +317,20 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       pendingIdemKeyRef.current = null;
       setAttemptNotice(message);
-      await refreshCatalogAndAttempt(targetSurveyId, seq);
+      try {
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
+      } catch (refreshErr) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+          return;
+        }
+        setAttemptError(
+          refreshErr instanceof Error
+            ? `Đã hủy lượt làm nhưng chưa tải lại được trạng thái mới nhất: ${refreshErr.message}`
+            : 'Đã hủy lượt làm nhưng chưa tải lại được trạng thái mới nhất.'
+        );
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
@@ -310,8 +340,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       setAttemptError(err instanceof Error ? err.message : 'Không thể hủy lượt làm.');
       try {
         await refreshCatalogAndAttempt(targetSurveyId, seq);
-      } catch {
-        // Keep primary action error visible
+      } catch (refreshErr) {
+        if (mountedRef.current && seq === reqSeqRef.current
+            && refreshErr instanceof AuthApiError
+            && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+        }
       }
     } finally {
       if (mountedRef.current && seq === reqSeqRef.current) {

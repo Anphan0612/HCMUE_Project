@@ -649,6 +649,31 @@ public class LedgerService {
             long platformFeePerResponseVnd,
             String surveyTitle
     ) {
+        return settleSurveySubmissionFromHold(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                surveyTitle,
+                false
+        );
+    }
+
+    @Transactional
+    public LedgerJournalResponse settleSurveySubmissionFromHold(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            String surveyTitle,
+            boolean hasMoreActiveAttempts
+    ) {
         assertSimulatedBookOnly(releaseMode);
         if (creatorId == studentId) {
             throw new BusinessException(
@@ -762,7 +787,7 @@ public class LedgerService {
             );
         }
 
-        String nextHoldStatus = newHoldRemaining == 0L ? "SETTLED" : "ACTIVE";
+        String nextHoldStatus = (newHoldRemaining == 0L && !hasMoreActiveAttempts) ? "SETTLED" : "ACTIVE";
         int holdUpdated = jdbcTemplate.update(
                 """
                 UPDATE wallet_holds
@@ -1003,6 +1028,7 @@ public class LedgerService {
                 WHERE id = ?
                   AND book_code = ?
                   AND survey_id = ?
+                  AND status IN ('ACTIVE', 'SETTLED')
                   AND (amount_vnd - remaining_vnd) >= ?
                 """,
                 pricePerResponseVnd,
