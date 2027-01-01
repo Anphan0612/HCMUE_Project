@@ -29,6 +29,7 @@ import vn.edu.hcmue.nckh.user.UserRepository;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
@@ -308,7 +309,8 @@ class SurveyLifecycleEndToEndPostgreSqlIT {
 
         seedSimulatedCredit(xsrf, adminSession, creator.getId(), SEED_CREDIT);
 
-        Instant initialDeadline = Instant.now().plus(Duration.ofDays(2));
+        // Include non-zero sub-microsecond nanos deterministically to guard PostgreSQL TIMESTAMPTZ precision alignment
+        Instant initialDeadline = Instant.now().plus(Duration.ofDays(2)).truncatedTo(ChronoUnit.MICROS).plusNanos(789);
 
         // 1. Create DRAFT (J0: hidden from catalog, wallet untouched)
         MvcResult createRes = mvc.perform(post("/api/surveys")

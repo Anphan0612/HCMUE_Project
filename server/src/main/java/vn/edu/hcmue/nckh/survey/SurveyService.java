@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -554,15 +555,19 @@ public class SurveyService {
             );
         }
 
-        Instant newDeadlineAt = request == null ? null : request.newDeadlineAt();
-        if (newDeadlineAt == null) {
+        Instant rawNewDeadlineAt = request == null ? null : request.newDeadlineAt();
+        if (rawNewDeadlineAt == null) {
             throw new BusinessException(
                     "Vui lòng chọn hạn chót mới hợp lệ.",
                     HttpStatus.BAD_REQUEST,
                     "INVALID_DEADLINE"
             );
         }
-        if (survey.getDeadlineAt() != null && !newDeadlineAt.isAfter(survey.getDeadlineAt())) {
+        // Align to PostgreSQL TIMESTAMPTZ microsecond precision so sub-microsecond noise
+        // cannot masquerade as a later deadline than the persisted value.
+        Instant newDeadlineAt = rawNewDeadlineAt.truncatedTo(ChronoUnit.MICROS);
+        if (survey.getDeadlineAt() != null
+                && !newDeadlineAt.isAfter(survey.getDeadlineAt().truncatedTo(ChronoUnit.MICROS))) {
             throw new BusinessException(
                     "Hạn chót mới phải sau hạn chót hiện tại.",
                     HttpStatus.BAD_REQUEST,
