@@ -9,8 +9,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
-import org.postgresql.util.PSQLException;
-import org.postgresql.util.ServerErrorMessage;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
@@ -717,22 +715,23 @@ public class SubmissionReviewService {
 
     private static RuntimeException translateReviewConstraintViolation(DataIntegrityViolationException ex) {
         Throwable cause = ex.getMostSpecificCause();
-        if (cause instanceof PSQLException psql && "23505".equals(psql.getSQLState())) {
-            ServerErrorMessage serverMsg = psql.getServerErrorMessage();
-            String constraint = serverMsg == null ? null : serverMsg.getConstraint();
-            if ("uk_submissions_review_actor_idem".equals(constraint)) {
-                return new BusinessException(
-                        "Mã chống lặp (idempotencyKey) đã được dùng cho một phản hồi khác.",
-                        HttpStatus.CONFLICT,
-                        "IDEMPOTENCY_CONFLICT"
-                );
-            }
-            if ("uk_ledger_journals_submission_final_decision".equals(constraint)) {
-                return new BusinessException(
-                        "Phản hồi này đã được quyết toán trước đó.",
-                        HttpStatus.CONFLICT,
-                        "SUBMISSION_ALREADY_REVIEWED"
-                );
+        if (cause instanceof SQLException sqlEx && "23505".equals(sqlEx.getSQLState())) {
+            String message = sqlEx.getMessage();
+            if (message != null) {
+                if (message.contains("unique constraint \"uk_submissions_review_actor_idem\"")) {
+                    return new BusinessException(
+                            "Mã chống lặp (idempotencyKey) đã được dùng cho một phản hồi khác.",
+                            HttpStatus.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT"
+                    );
+                }
+                if (message.contains("unique constraint \"uk_ledger_journals_submission_final_decision\"")) {
+                    return new BusinessException(
+                            "Phản hồi này đã được quyết toán trước đó.",
+                            HttpStatus.CONFLICT,
+                            "SUBMISSION_ALREADY_REVIEWED"
+                    );
+                }
             }
         }
         return ex;
