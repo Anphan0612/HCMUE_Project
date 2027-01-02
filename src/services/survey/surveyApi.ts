@@ -723,6 +723,9 @@ export interface StudentSubmissionHistoryData {
   walletAvailableVnd: number;
   walletPendingVnd: number;
   walletTotalEarnedVnd: number;
+  studentPendingRewardVnd?: number;
+  studentWithdrawingVnd?: number;
+  creatorSurveyEscrowVnd?: number;
   releaseMode: string;
   page: PagedResult<StudentSubmissionHistoryItem>;
 }

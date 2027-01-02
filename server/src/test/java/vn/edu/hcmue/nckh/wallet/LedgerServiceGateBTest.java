@@ -78,5 +78,13 @@ class LedgerServiceGateBTest {
                     assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
                     assertThat(be.getErrorCode()).isEqualTo("SIMULATED_MODE_REQUIRED");
                 });
+
+        assertThatThrownBy(() -> realModeLedger.requestWithdrawal(2L, 30_000L, "TEST-BANK-0001", "wd-gateb-1"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(be.getErrorCode()).isEqualTo("SIMULATED_MODE_REQUIRED");
+                });
     }
 }

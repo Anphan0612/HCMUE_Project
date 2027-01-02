@@ -7,10 +7,12 @@ import {
   AdminUserSummary,
   AuditLogEntry,
   LedgerJournalItem,
+  LedgerReconciliationData,
   PricingConfigData,
   approveAdminSurvey,
   fetchAdminAuditLogs,
   fetchAdminLedgerJournals,
+  fetchAdminLedgerReconciliation,
   fetchAdminPricing,
   fetchAdminPricingHistory,
   fetchAdminSurveys,
@@ -108,6 +110,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const [rejectReasonBySurvey, setRejectReasonBySurvey] = useState<Record<number, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [ledgerJournals, setLedgerJournals] = useState<LedgerJournalItem[]>([]);
+  const [ledgerReconciliation, setLedgerReconciliation] = useState<LedgerReconciliationData | null>(null);
   const [ledgerPage, setLedgerPage] = useState(0);
   const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
   const [creditTargetUserId, setCreditTargetUserId] = useState('');
@@ -284,9 +287,13 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     setLoading(true);
     setErrorMessage(null);
     try {
-      const result = await fetchAdminLedgerJournals({ page, size: 10 });
+      const [result, recon] = await Promise.all([
+        fetchAdminLedgerJournals({ page, size: 10 }),
+        fetchAdminLedgerReconciliation(),
+      ]);
       if (seq !== ledgerReqSeqRef.current) return;
       setLedgerJournals(result.items);
+      setLedgerReconciliation(recon);
       setLedgerPage(result.page);
       setLedgerTotalPages(Math.max(1, result.totalPages));
     } catch (err) {
@@ -1156,6 +1163,70 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                 Mọi bút toán trong sổ cái đều bất biến (chặn UPDATE/DELETE ở PostgreSQL). Điều chỉnh sai sót chỉ thực hiện bằng bút toán bù đảo chiều (COMPENSATING_REVERSAL) và có ghi nhận audit log.
               </p>
             </div>
+
+            {ledgerReconciliation && (
+              <div
+                className={`rounded-lg border p-3.5 text-xs space-y-2 ${
+                  ledgerReconciliation.allInvariantsMatch
+                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                    : 'border-rose-300 bg-rose-50 text-rose-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold flex items-center gap-1.5">
+                    {ledgerReconciliation.allInvariantsMatch ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-700" aria-hidden="true" />
+                    )}
+                    <span>
+                      Đối soát sổ cái ({ledgerReconciliation.bookCode}):{' '}
+                      {ledgerReconciliation.allInvariantsMatch ? 'KHỚP TOÀN VẸN' : 'PHÁT HIỆN LỆCH'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void loadLedgerJournals(ledgerPage)}
+                    className="rounded border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-semibold hover:bg-white disabled:opacity-50"
+                  >
+                    Làm mới đối soát
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Tổng DEBIT / CREDIT</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalDebitVnd)} / {formatVnd(ledgerReconciliation.totalCreditVnd)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Bút toán lệch</div>
+                    <div className="font-semibold">{ledgerReconciliation.unbalancedJournalCount}</div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Ví khả dụng / Sổ cái</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalWalletAvailableColumnVnd)}{' '}
+                      {ledgerReconciliation.walletAvailableMatches ? '✓' : '✗'}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Ví tạm giữ / Sổ cái</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalWalletPendingColumnVnd)}{' '}
+                      {ledgerReconciliation.walletPendingMatches ? '✓' : '✗'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] tabular-nums opacity-90">
+                  <span>Hold ACTIVE khớp survey_free: {formatVnd(ledgerReconciliation.totalActiveHoldRemainingColumnVnd)} ({ledgerReconciliation.holdRemainingMatches ? '✓' : '✗'})</span>
+                  <span>Chờ duyệt SV: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.student_pending ?? 0)}</span>
+                  <span>Dự phòng khiếu nại: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.rejection_reserve ?? 0)}</span>
+                  <span>Doanh thu nền tảng: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.platform_revenue ?? 0)}</span>
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleGrantTestCredit} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
               <h3 className="font-bold text-slate-900">Cấp số dư thử nghiệm (chỉ chế độ SIMULATED)</h3>

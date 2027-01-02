@@ -87,7 +87,15 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   const rejectErrorId = useId();
   const reqSeqRef = useRef(0);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const onSessionExpiredRef = useRef(onSessionExpired);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   onSessionExpiredRef.current = onSessionExpired;
   const onReviewedRef = useRef(onReviewed);
   onReviewedRef.current = onReviewed;
@@ -124,7 +132,11 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
         page,
         size: 15,
       });
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      const maxPage = result.page.totalPages > 0 ? result.page.totalPages - 1 : 0;
+      if (page > maxPage) {
+        setPage(maxPage);
+      }
       setData(result);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
@@ -201,6 +213,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
     if (surveyId === null || busyRef.current) return;
+    const seq = reqSeqRef.current;
     const mapKey = `approve-${item.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'apr');
     busyRef.current = true;
@@ -209,11 +222,13 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
     setNotice(null);
     try {
       const res = await approveSurveySubmission(surveyId, item.submissionId, { idempotencyKey });
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       clearKey(mapKey);
       setNotice(res.message);
       await loadSubmissions();
-      onReviewedRef.current?.();
+      if (mountedRef.current) onReviewedRef.current?.();
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(mapKey);
         onSessionExpiredRef.current();
@@ -224,8 +239,10 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       }
       setError(err instanceof Error ? err.message : 'Không thể duyệt phản hồi.');
     } finally {
-      busyRef.current = false;
-      setBusyId(null);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        busyRef.current = false;
+        setBusyId(null);
+      }
     }
   };
 
@@ -233,10 +250,12 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
     e.preventDefault();
     if (!rejectTarget || surveyId === null || busyRef.current) return;
     const trimmed = rejectReasonText.trim();
-    if (trimmed.length < 10 || trimmed.length > 500) {
+    const codePoints = Array.from(trimmed).length;
+    if (codePoints < 10 || codePoints > 500) {
       setRejectError('Lý do từ chối phải từ 10 đến 500 ký tự.');
       return;
     }
+    const seq = reqSeqRef.current;
     const mapKey = `reject-${rejectTarget.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'rej');
     busyRef.current = true;
@@ -250,13 +269,15 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
         reason: trimmed,
         idempotencyKey,
       });
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       clearKey(mapKey);
       setRejectTarget(null);
       setRejectReasonText('');
       setNotice(res.message);
       await loadSubmissions();
-      onReviewedRef.current?.();
+      if (mountedRef.current) onReviewedRef.current?.();
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(mapKey);
         onSessionExpiredRef.current();
@@ -267,8 +288,10 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       }
       setRejectError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
-      busyRef.current = false;
-      setBusyId(null);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        busyRef.current = false;
+        setBusyId(null);
+      }
     }
   };
 

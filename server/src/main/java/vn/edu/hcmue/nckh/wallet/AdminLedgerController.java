@@ -20,6 +20,7 @@ import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.wallet.dto.AdminTestCreditRequest;
 import vn.edu.hcmue.nckh.wallet.dto.LedgerJournalResponse;
+import vn.edu.hcmue.nckh.wallet.dto.LedgerReconciliationResponse;
 import vn.edu.hcmue.nckh.wallet.dto.ReverseJournalRequest;
 
 @RestController
@@ -51,6 +52,15 @@ public class AdminLedgerController {
                 journal,
                 "Đã cấp số dư thử nghiệm (MÔ PHỎNG) và ghi nhận bút toán sổ cái bất biến."
         ));
+    }
+
+    @GetMapping("/ledger/reconciliation")
+    @Operation(summary = "Đối soát tổng bút toán kép toàn cục với số dư ví và khoản tạm giữ (chỉ đọc)")
+    public ResponseEntity<ApiResponse<LedgerReconciliationResponse>> getReconciliation(
+            @AuthenticationPrincipal User currentUser
+    ) {
+        PrincipalAssertions.requireAdmin(currentUser);
+        return ResponseEntity.ok(ApiResponse.ok(ledgerService.reconcileSimulatedLedger()));
     }
 
     @GetMapping("/ledger/journals")

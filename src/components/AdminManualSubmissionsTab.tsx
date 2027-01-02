@@ -76,7 +76,15 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
   const reasonErrorId = useId();
   const reqSeqRef = useRef(0);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const onApiErrorRef = useRef(onApiError);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   onApiErrorRef.current = onApiError;
 
   const [statusFilter, setStatusFilter] = useState<'MANUAL_REVIEW' | 'ALL' | 'APPROVED' | 'REJECTED'>('MANUAL_REVIEW');
@@ -102,7 +110,11 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
         page,
         size: 15,
       });
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      const maxPage = res.totalPages > 0 ? res.totalPages - 1 : 0;
+      if (page > maxPage) {
+        setPage(maxPage);
+      }
       setPaged(res);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
@@ -134,6 +146,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
     if (busyRef.current) return;
+    const seq = reqSeqRef.current;
     const slot = `adm-apr-${item.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-apr');
     busyRef.current = true;
@@ -142,10 +155,12 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
     onStatus(null);
     try {
       const res = await approveAdminSubmission(item.submissionId, { idempotencyKey });
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       clearKey(slot);
       onStatus(res.message);
       await loadQueue();
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(slot);
         onApiError(err, 'Phiên quản trị đã hết hạn.');
@@ -156,8 +171,10 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       }
       onApiError(err, 'Không thể duyệt phản hồi kiểm duyệt thủ công.');
     } finally {
-      busyRef.current = false;
-      setBusyId(null);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        busyRef.current = false;
+        setBusyId(null);
+      }
     }
   };
 
@@ -165,10 +182,12 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
     e.preventDefault();
     if (!rejectTarget || busyRef.current) return;
     const trimmed = reasonText.trim();
-    if (trimmed.length < 10 || trimmed.length > 500) {
+    const codePoints = Array.from(trimmed).length;
+    if (codePoints < 10 || codePoints > 500) {
       setReasonError('Lý do từ chối phải từ 10 đến 500 ký tự.');
       return;
     }
+    const seq = reqSeqRef.current;
     const slot = `adm-rej-${rejectTarget.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-rej');
     busyRef.current = true;
@@ -182,12 +201,14 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
         reason: trimmed,
         idempotencyKey,
       });
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       clearKey(slot);
       setRejectTarget(null);
       setReasonText('');
       onStatus(res.message);
       await loadQueue();
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(slot);
         onApiError(err, 'Phiên quản trị đã hết hạn.');
@@ -198,8 +219,10 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       }
       setReasonError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
-      busyRef.current = false;
-      setBusyId(null);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        busyRef.current = false;
+        setBusyId(null);
+      }
     }
   };
 

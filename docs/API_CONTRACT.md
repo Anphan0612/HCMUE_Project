@@ -219,3 +219,17 @@ Thứ tự khóa chuẩn: `surveys FOR UPDATE` → `submissions FOR UPDATE` → 
 | `POST /api/admin/submissions/{submissionId}/approve` | Admin độc lập đã MFA (CSRF) | Chỉ duyệt `MANUAL_REVIEW` (`409 SUBMISSION_NOT_IN_MANUAL_REVIEW` cho `PENDING`). Chặn xung đột lợi ích (`403 ADMIN_CONFLICT_OF_INTEREST`) nếu admin là `creator_id`, `student_id`, hoặc chủ nhóm nghiên cứu. |
 | `POST /api/admin/submissions/{submissionId}/reject` | Admin độc lập đã MFA (CSRF) | Từ chối `MANUAL_REVIEW` với `reasonCode` + `reason` (10–500 ký tự), bút toán `JR` giữ `rejection_reserve` và cửa sổ khiếu nại 3 ngày làm việc. |
 | `GET /api/submissions/me` | SV đăng nhập | Lịch sử phản hồi của chính SV kèm snapshot ví `walletAvailableVnd`, `walletPendingVnd` (chưa được rút), `walletTotalEarnedVnd`, `releaseMode`, lý do từ chối và `appealDeadlineAt`. Không lộ `secretCompletionCode`. |
+
+## 15. Atomic Settlement Hardening, Separated Pending Buckets & Ledger Reconciliation (`S4-04`, `SIMULATED`)
+
+Migration `V17` bổ sung cột `ledger_journals.submission_id` và partial unique index `uk_ledger_journals_submission_final_decision` (chặn tuyệt đối quyết toán duyệt/từ chối lần hai ở tầng PostgreSQL). Các xung đột unique index đồng thời (`uk_submissions_review_actor_idem`, `uk_ledger_journals_submission_final_decision`) được ánh xạ sang `409 IDEMPOTENCY_CONFLICT` / `409 SUBMISSION_ALREADY_REVIEWED`.
+
+- `WalletSummaryResponse` (`GET /api/wallet/me`, `GET /api/wallet/{userId}`) và `StudentSubmissionHistoryResponse` (`GET /api/submissions/me`) bổ sung 3 trường tách bạch từ sổ cái `SIMULATED`:
+  - `studentPendingRewardVnd` (`student_pending` — thưởng chờ duyệt, **không được rút**)
+  - `studentWithdrawingVnd` (`student_withdrawing` — đang giữ chờ chi trả)
+  - `creatorSurveyEscrowVnd` (`survey_free + attempt_reserved` — ngân sách khảo sát đang tạm giữ)
+- `POST /api/wallet/{userId}/withdraw` kiểm tra `assertSimulatedBookOnly(releaseMode)` fail-closed trước mọi xử lý và chặn rút tiền đang chờ duyệt (`400 INSUFFICIENT_BALANCE`).
+
+| Endpoint | Quyền | Mô tả |
+|---|---|---|
+| `GET /api/admin/ledger/reconciliation` | Admin đã MFA | Chỉ đọc (`@Transactional(readOnly = true)`), trả tổng `totalDebitVnd`, `totalCreditVnd`, `balanced`, `unbalancedJournalCount`, số dư ròng từng tài khoản sổ cái (`accountNetBalancesVnd`), đối chiếu chéo với `SUM(wallets.available_balance)`, `SUM(wallets.pending_balance)`, `SUM(wallet_holds.remaining_vnd WHERE status='ACTIVE')` và cờ tổng `allInvariantsMatch`. |
