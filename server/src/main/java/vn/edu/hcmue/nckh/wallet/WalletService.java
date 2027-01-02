@@ -184,6 +184,62 @@ public class WalletService {
     }
 
     @Transactional
+    public long approvePendingSubmission(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String surveyTitle,
+            boolean hasMoreInFlightObligations
+    ) {
+        return ledgerService.approvePendingSubmission(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                surveyTitle,
+                hasMoreInFlightObligations
+        );
+    }
+
+    @Transactional
+    public long rejectPendingSubmission(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String surveyTitle
+    ) {
+        return ledgerService.rejectPendingSubmission(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                surveyTitle
+        );
+    }
+
+    @Transactional
     public void requestWithdrawal(Long userId, long amount, String bankInfo, String idempotencyKey) {
         ledgerService.requestWithdrawal(userId, amount, bankInfo, idempotencyKey);
     }

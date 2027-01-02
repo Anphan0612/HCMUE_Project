@@ -639,3 +639,156 @@ export async function submitSurveyAttempt(
     message: envelope.message,
   };
 }
+
+export type RejectionReasonCode =
+  | 'MISSING_EXTERNAL_RESPONSE'
+  | 'FAILED_ATTENTION_CHECK'
+  | 'DUPLICATE_OR_LOW_EFFORT'
+  | 'SUSPECTED_FRAUD'
+  | 'OTHER';
+
+export const REJECTION_REASON_LABELS: Record<RejectionReasonCode, string> = {
+  MISSING_EXTERNAL_RESPONSE: 'Không tìm thấy phản hồi trên biểu mẫu ngoài',
+  FAILED_ATTENTION_CHECK: 'Không đạt câu hỏi kiểm tra chú ý (attention check)',
+  DUPLICATE_OR_LOW_EFFORT: 'Phản hồi trùng lặp hoặc thiếu nghiêm túc',
+  SUSPECTED_FRAUD: 'Nghi ngờ gian lận / lộ mã hoàn thành',
+  OTHER: 'Lý do khác (ghi rõ bên dưới)',
+};
+
+export interface SurveySubmissionReviewItem {
+  submissionId: number;
+  surveyId: number;
+  surveyTitle: string;
+  attemptId: number | null;
+  attemptRef: string | null;
+  studentId: number;
+  studentDisplayName: string;
+  studentMaskedEmail: string;
+  studentMssv: string | null;
+  durationSeconds: number;
+  minDurationSeconds: number | null;
+  tooFastFlag: boolean;
+  status: SubmissionStatus;
+  submittedAt: string;
+  autoApproveDueAt: string | null;
+  reviewedAt: string | null;
+  reviewerRole: string | null;
+  rejectionReasonCode: RejectionReasonCode | null;
+  rejectionReason: string | null;
+  reviewNote: string | null;
+  rejectionNoticeAt: string | null;
+  appealDeadlineAt: string | null;
+  reservedPriceVnd: number | null;
+  reservedRewardVnd: number | null;
+  reservedFeeVnd: number | null;
+  decisionJournalId: number | null;
+  releaseMode: string;
+}
+
+export interface SurveySubmissionsPageData {
+  surveyId: number;
+  surveyTitle: string;
+  surveyStatus: SurveyStatus;
+  targetResponses: number;
+  currentResponses: number;
+  pendingCount: number;
+  manualReviewCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  page: PagedResult<SurveySubmissionReviewItem>;
+}
+
+export interface StudentSubmissionHistoryItem {
+  submissionId: number;
+  surveyId: number;
+  surveyTitle: string;
+  attemptRef: string | null;
+  status: SubmissionStatus;
+  tooFastFlag: boolean;
+  durationSeconds: number;
+  minDurationSeconds: number | null;
+  reservedRewardVnd: number | null;
+  submittedAt: string;
+  autoApproveDueAt: string | null;
+  reviewedAt: string | null;
+  reviewerRole: string | null;
+  rejectionReasonCode: RejectionReasonCode | null;
+  rejectionReason: string | null;
+  rejectionNoticeAt: string | null;
+  appealDeadlineAt: string | null;
+  releaseMode: string;
+}
+
+export interface StudentSubmissionHistoryData {
+  walletAvailableVnd: number;
+  walletPendingVnd: number;
+  walletTotalEarnedVnd: number;
+  releaseMode: string;
+  page: PagedResult<StudentSubmissionHistoryItem>;
+}
+
+export async function fetchSurveySubmissions(
+  surveyId: number,
+  params: { status?: string; search?: string; page?: number; size?: number } = {}
+): Promise<SurveySubmissionsPageData> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+  if (params.status) query.set('status', params.status);
+  if (params.search?.trim()) query.set('search', params.search.trim());
+
+  const response = await fetch(`/api/surveys/${surveyId}/submissions?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<SurveySubmissionsPageData>(response);
+  return envelope.data as SurveySubmissionsPageData;
+}
+
+export async function approveSurveySubmission(
+  surveyId: number,
+  submissionId: number,
+  payload: { reviewNote?: string; idempotencyKey?: string } = {}
+): Promise<{ item: SurveySubmissionReviewItem; message: string }> {
+  const envelope = await requestWithCsrf<SurveySubmissionReviewItem>(
+    'POST',
+    `/api/surveys/${surveyId}/submissions/${submissionId}/approve`,
+    payload
+  );
+  return {
+    item: envelope.data as SurveySubmissionReviewItem,
+    message: envelope.message,
+  };
+}
+
+export async function rejectSurveySubmission(
+  surveyId: number,
+  submissionId: number,
+  payload: { reasonCode: RejectionReasonCode; reason: string; idempotencyKey?: string }
+): Promise<{ item: SurveySubmissionReviewItem; message: string }> {
+  const envelope = await requestWithCsrf<SurveySubmissionReviewItem>(
+    'POST',
+    `/api/surveys/${surveyId}/submissions/${submissionId}/reject`,
+    payload
+  );
+  return {
+    item: envelope.data as SurveySubmissionReviewItem,
+    message: envelope.message,
+  };
+}
+
+export async function fetchMySubmissions(
+  params: { status?: string; page?: number; size?: number } = {}
+): Promise<StudentSubmissionHistoryData> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+  if (params.status) query.set('status', params.status);
+
+  const response = await fetch(`/api/submissions/me?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<StudentSubmissionHistoryData>(response);
+  return envelope.data as StudentSubmissionHistoryData;
+}

@@ -295,6 +295,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
         throw err;
       }
       if (allowPaused403 && err instanceof AuthApiError && err.status === 403) {
+        setCatalogDetail((prev) => (prev ? { ...prev, acceptingParticipation: false } : prev));
         return;
       }
       throw err;
@@ -987,7 +988,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
               <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  {mode === 'catalog' && catalogDetail && !activeAttempt && catalogDetail.acceptingParticipation && (() => {
+                  {mode === 'catalog' && catalogDetail && !activeAttempt && !submissionResult && catalogDetail.acceptingParticipation && (() => {
                     const quotaBlocked = Boolean(
                       activeLookup && (
                         activeLookup.dailyStartsUsed >= activeLookup.dailyStartsLimit
