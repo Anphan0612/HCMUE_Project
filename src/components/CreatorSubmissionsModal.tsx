@@ -64,6 +64,7 @@ function formatDateTime(iso: string | null | undefined): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -85,6 +86,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   const rejectReasonId = useId();
   const rejectErrorId = useId();
   const reqSeqRef = useRef(0);
+  const busyRef = useRef(false);
   const onSessionExpiredRef = useRef(onSessionExpired);
   onSessionExpiredRef.current = onSessionExpired;
   const onReviewedRef = useRef(onReviewed);
@@ -100,6 +102,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
+  const [copyFailedRef, setCopyFailedRef] = useState<string | null>(null);
 
   const [rejectTarget, setRejectTarget] = useState<SurveySubmissionReviewItem | null>(null);
   const [rejectReasonCode, setRejectReasonCode] = useState<RejectionReasonCode>('MISSING_EXTERNAL_RESPONSE');
@@ -147,12 +150,18 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
 
   useEffect(() => {
     if (!isOpen) {
+      reqSeqRef.current += 1;
+      busyRef.current = false;
+      setBusyId(null);
       setData(null);
       setError(null);
       setNotice(null);
       setRejectTarget(null);
       setRejectReasonText('');
       setRejectError(null);
+      setActionKeyMap({});
+      setCopiedRef(null);
+      setCopyFailedRef(null);
       setStatusFilter('ALL');
       setSearchInput('');
       setAppliedSearch('');
@@ -181,17 +190,20 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   const handleCopyRef = async (attemptRef: string) => {
     try {
       await navigator.clipboard.writeText(attemptRef);
+      setCopyFailedRef(null);
       setCopiedRef(attemptRef);
       window.setTimeout(() => setCopiedRef((cur) => (cur === attemptRef ? null : cur)), 1800);
     } catch {
       setCopiedRef(null);
+      setCopyFailedRef(attemptRef);
     }
   };
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
-    if (surveyId === null || busyId !== null) return;
+    if (surveyId === null || busyRef.current) return;
     const mapKey = `approve-${item.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'apr');
+    busyRef.current = true;
     setBusyId(item.submissionId);
     setError(null);
     setNotice(null);
@@ -203,18 +215,23 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       onReviewedRef.current?.();
     } catch (err) {
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        clearKey(mapKey);
         onSessionExpiredRef.current();
         return;
       }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        clearKey(mapKey);
+      }
       setError(err instanceof Error ? err.message : 'Không thể duyệt phản hồi.');
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
 
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectTarget || surveyId === null || busyId !== null) return;
+    if (!rejectTarget || surveyId === null || busyRef.current) return;
     const trimmed = rejectReasonText.trim();
     if (trimmed.length < 10 || trimmed.length > 500) {
       setRejectError('Lý do từ chối phải từ 10 đến 500 ký tự.');
@@ -222,6 +239,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
     }
     const mapKey = `reject-${rejectTarget.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'rej');
+    busyRef.current = true;
     setBusyId(rejectTarget.submissionId);
     setRejectError(null);
     setError(null);
@@ -240,11 +258,16 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       onReviewedRef.current?.();
     } catch (err) {
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        clearKey(mapKey);
         onSessionExpiredRef.current();
         return;
       }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        clearKey(mapKey);
+      }
       setRejectError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
@@ -262,9 +285,9 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
         {/* Header */}
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50">
           <div className="space-y-1 min-w-0">
-            <h1 id={titleId} className="text-lg font-bold font-academic text-slate-900 truncate">
+            <h2 id={titleId} className="text-lg font-bold font-academic text-slate-900 truncate">
               Danh sách phản hồi — {data?.surveyTitle ?? `Khảo sát #${surveyId}`}
-            </h1>
+            </h2>
             <p className="text-xs text-slate-600">
               Đối chiếu mã lượt làm (<strong>attemptRef</strong>) trên biểu mẫu ngoài. Nền tảng không lưu câu trả lời chi tiết và không hiển thị mã hoàn thành gốc.
             </p>
@@ -414,7 +437,10 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
                     Nhóm lý do
                     <select
                       value={rejectReasonCode}
-                      onChange={(e) => setRejectReasonCode(e.target.value as RejectionReasonCode)}
+                      onChange={(e) => {
+                        setRejectReasonCode(e.target.value as RejectionReasonCode);
+                        clearKey(`reject-${rejectTarget.submissionId}`);
+                      }}
                       className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
                     >
                       {REASON_CODES.map((code) => (
@@ -439,6 +465,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
                     aria-describedby={rejectError ? rejectErrorId : undefined}
                     onChange={(e) => {
                       setRejectReasonText(e.target.value);
+                      clearKey(`reject-${rejectTarget.submissionId}`);
                       if (rejectError) setRejectError(null);
                     }}
                     placeholder="Ví dụ: Không tìm thấy mã lượt làm ATT-... trong bảng phản hồi Google Form lúc 14:05."
@@ -533,6 +560,9 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
                           {copiedRef === item.attemptRef && (
                             <span className="text-[10px] font-sans text-emerald-700 block">Đã sao chép</span>
                           )}
+                          {copyFailedRef === item.attemptRef && (
+                            <span className="text-[10px] font-sans text-rose-700 block">Không thể sao chép tự động</span>
+                          )}
                         </th>
                         <td className="px-3 py-3 align-top">
                           <div className="font-medium text-slate-900">{item.studentDisplayName}</div>
@@ -549,8 +579,8 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
                             <span className="text-slate-500"> / tối thiểu {item.minDurationSeconds}s</span>
                           )}
                           {item.tooFastFlag && (
-                            <div className="inline-flex items-center gap-1 text-[11px] text-purple-800 mt-0.5 block">
-                              <AlertTriangle className="w-3 h-3 inline" aria-hidden="true" /> Quá nhanh
+                            <div className="flex items-center gap-1 text-[11px] text-purple-800 mt-0.5">
+                              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" /> Quá nhanh
                             </div>
                           )}
                         </td>

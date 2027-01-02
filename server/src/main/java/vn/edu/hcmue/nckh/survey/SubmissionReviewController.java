@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.hcmue.nckh.auth.ClientIpResolver;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
-import vn.edu.hcmue.nckh.auth.SessionAuthFilter;
+import vn.edu.hcmue.nckh.config.SessionAuthFilter;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.survey.dto.ApproveSubmissionRequest;
 import vn.edu.hcmue.nckh.survey.dto.RejectSubmissionRequest;

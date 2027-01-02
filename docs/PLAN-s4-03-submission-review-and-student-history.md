@@ -20,7 +20,7 @@ Additive only (`V1`–`V15` untouched):
 - Extend `chk_ledger_entries_account` with `rejection_reserve`.
 - Add nullable columns on `submissions`: `reviewed_by`, `reviewer_role`, `rejection_reason_code`, `review_note`, `review_idempotency_key`, `review_request_fingerprint`, `decision_journal_id`, `rejection_notice_at`, `appeal_deadline_at`.
 - Add CHECK constraints enforcing `REJECTED` carries reason (`>= 10` chars), `rejection_reason_code`, `rejection_notice_at`, and `appeal_deadline_at > rejection_notice_at`; `APPROVED`/`AUTO_APPROVED` carry `reviewed_at`.
-- Add indexes: `uk_submissions_review_idem`, `idx_submissions_student_submitted`, `idx_submissions_manual_review`.
+- Add indexes: `uk_submissions_review_actor_idem`, `idx_submissions_student_submitted`, `idx_submissions_manual_review`.
 
 ## 3. Atomic Double-Entry Postings (`SIMULATED`, `BIGINT` VND)
 - **Approve (`JA` / `SUBMISSION_APPROVE`):**

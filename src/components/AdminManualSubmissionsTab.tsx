@@ -56,6 +56,7 @@ function formatDateTime(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -74,6 +75,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
   const reasonInputId = useId();
   const reasonErrorId = useId();
   const reqSeqRef = useRef(0);
+  const busyRef = useRef(false);
   const onApiErrorRef = useRef(onApiError);
   onApiErrorRef.current = onApiError;
 
@@ -131,9 +133,10 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
   };
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
-    if (busyId !== null) return;
+    if (busyRef.current) return;
     const slot = `adm-apr-${item.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-apr');
+    busyRef.current = true;
     setBusyId(item.submissionId);
     onError(null);
     onStatus(null);
@@ -144,18 +147,23 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       await loadQueue();
     } catch (err) {
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        clearKey(slot);
         onApiError(err, 'Phiên quản trị đã hết hạn.');
         return;
       }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        clearKey(slot);
+      }
       onApiError(err, 'Không thể duyệt phản hồi kiểm duyệt thủ công.');
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
 
   const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectTarget || busyId !== null) return;
+    if (!rejectTarget || busyRef.current) return;
     const trimmed = reasonText.trim();
     if (trimmed.length < 10 || trimmed.length > 500) {
       setReasonError('Lý do từ chối phải từ 10 đến 500 ký tự.');
@@ -163,6 +171,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
     }
     const slot = `adm-rej-${rejectTarget.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-rej');
+    busyRef.current = true;
     setBusyId(rejectTarget.submissionId);
     setReasonError(null);
     onError(null);
@@ -180,11 +189,16 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       await loadQueue();
     } catch (err) {
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        clearKey(slot);
         onApiError(err, 'Phiên quản trị đã hết hạn.');
         return;
       }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        clearKey(slot);
+      }
       setReasonError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
@@ -262,7 +276,10 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
               Nhóm lý do
               <select
                 value={reasonCode}
-                onChange={(e) => setReasonCode(e.target.value as RejectionReasonCode)}
+                onChange={(e) => {
+                  setReasonCode(e.target.value as RejectionReasonCode);
+                  clearKey(`adm-rej-${rejectTarget.submissionId}`);
+                }}
                 className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
               >
                 {REASON_CODES.map((code) => (
@@ -285,6 +302,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
                 aria-describedby={reasonError ? reasonErrorId : undefined}
                 onChange={(e) => {
                   setReasonText(e.target.value);
+                  clearKey(`adm-rej-${rejectTarget.submissionId}`);
                   if (reasonError) setReasonError(null);
                 }}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"

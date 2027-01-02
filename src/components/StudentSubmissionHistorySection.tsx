@@ -45,6 +45,7 @@ function formatDateTime(iso: string | null | undefined): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -110,21 +111,21 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
             <div className="text-emerald-900 font-medium">Số dư khả dụng</div>
             <div className="text-xl font-bold text-emerald-950 tabular-nums mt-1">
-              {formatVnd(data?.walletAvailableVnd ?? 0)}
+              {data ? formatVnd(data.walletAvailableVnd) : '—'}
             </div>
             <div className="text-[11px] text-emerald-800 mt-1">Đã duyệt, đủ điều kiện rút (tối thiểu 30.000đ)</div>
           </div>
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-            <div className="text-amber-900 font-medium">Đang chờ duyệt</div>
+            <div className="text-amber-900 font-medium">Đang chờ duyệt / Đang giữ rút</div>
             <div className="text-xl font-bold text-amber-950 tabular-nums mt-1">
-              {formatVnd(data?.walletPendingVnd ?? 0)}
+              {data ? formatVnd(data.walletPendingVnd) : '—'}
             </div>
-            <div className="text-[11px] text-amber-800 mt-1">Chưa được rút cho đến khi phản hồi được duyệt</div>
+            <div className="text-[11px] text-amber-800 mt-1">Bao gồm thưởng chờ duyệt và khoản tạm giữ chờ rút (không được rút lại)</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="text-slate-700 font-medium">Tổng thưởng đã nhận</div>
             <div className="text-xl font-bold text-slate-900 tabular-nums mt-1">
-              {formatVnd(data?.walletTotalEarnedVnd ?? 0)}
+              {data ? formatVnd(data.walletTotalEarnedVnd) : '—'}
             </div>
             <div className="text-[11px] text-slate-600 mt-1">Tích lũy các phản hồi đã duyệt hợp lệ</div>
           </div>

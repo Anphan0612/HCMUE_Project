@@ -1621,9 +1621,9 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
           </div>
         )}
 
-        {tab === 'submissions' && (
+        {isOpen && tab === 'submissions' && sessionUser?.role === 'ADMIN' && Boolean(sessionUser.mfaVerified) && (
           <AdminManualSubmissionsTab
-            currentAdminUserId={sessionUser?.userId ?? null}
+            currentAdminUserId={sessionUser.userId}
             onApiError={handleApiError}
             onStatus={setStatusMessage}
             onError={setErrorMessage}

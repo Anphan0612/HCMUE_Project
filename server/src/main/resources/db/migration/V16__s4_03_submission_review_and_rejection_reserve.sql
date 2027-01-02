@@ -102,9 +102,9 @@ ALTER TABLE submissions
     );
 
 -- 3. Idempotency & lookup indexes
-CREATE UNIQUE INDEX IF NOT EXISTS uk_submissions_review_idem
-    ON submissions (id, review_idempotency_key)
-    WHERE review_idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_submissions_review_actor_idem
+    ON submissions (reviewed_by, review_idempotency_key)
+    WHERE reviewed_by IS NOT NULL AND review_idempotency_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_submissions_student_submitted
     ON submissions (student_id, submitted_at DESC, id DESC);

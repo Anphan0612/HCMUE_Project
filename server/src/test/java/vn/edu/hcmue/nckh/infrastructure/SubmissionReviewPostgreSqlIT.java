@@ -22,6 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import vn.edu.hcmue.nckh.admin.TotpCryptoService;
 import vn.edu.hcmue.nckh.auth.AuthCookieHelper;
+import vn.edu.hcmue.nckh.survey.SubmissionReviewService;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.user.UserRepository;
 
@@ -472,12 +473,19 @@ class SubmissionReviewPostgreSqlIT {
         long surveyId = createAndApproveSurvey(xsrf, creatorSession, adminSession, "S403 Reject Flow");
         long submissionId = startAndSubmitAttempt(xsrf, studentSession, surveyId, false);
 
-        // Validation guards (400)
+        // Validation guards (400): short reason, emoji code-point length (< 10 code points), invalid reasonCode
         mvc.perform(post("/api/surveys/" + surveyId + "/submissions/" + submissionId + "/reject")
                         .cookie(xsrf, creatorSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reasonCode\":\"OTHER\",\"reason\":\"too short\",\"idempotencyKey\":\"rej-bad\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_REJECTION_REASON"));
+        mvc.perform(post("/api/surveys/" + surveyId + "/submissions/" + submissionId + "/reject")
+                        .cookie(xsrf, creatorSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"OTHER\",\"reason\":\"😀😀😀😀😀\",\"idempotencyKey\":\"rej-emoji\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_REJECTION_REASON"));
         mvc.perform(post("/api/surveys/" + surveyId + "/submissions/" + submissionId + "/reject")
@@ -634,6 +642,28 @@ class SubmissionReviewPostgreSqlIT {
                 .andExpect(jsonPath("$.data.status").value("APPROVED"))
                 .andExpect(jsonPath("$.data.reviewerRole").value("ADMIN"));
 
+        // Same admin reusing same idempotencyKey on a DIFFERENT submission -> 409 IDEMPOTENCY_CONFLICT (M-01)
+        mvc.perform(post("/api/admin/submissions/" + fastSubB + "/approve")
+                        .cookie(xsrf, indepAdmin)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewNote\":\"Reusing key on B\",\"idempotencyKey\":\"adm-apr-a\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("IDEMPOTENCY_CONFLICT"));
+
+        // Second independent admin replaying first admin's idempotencyKey -> 409 IDEMPOTENCY_CONFLICT (m-01)
+        String thirdAdminEmail = "s403-indep2@example.invalid";
+        String thirdAdminPass = "TestOnly-" + UUID.randomUUID();
+        provisionAdmin(thirdAdminEmail, "Second Independent Admin", thirdAdminPass);
+        Cookie indepAdmin2 = enrollAdminMfa(loginAdminStep1(thirdAdminEmail, thirdAdminPass));
+        mvc.perform(post("/api/admin/submissions/" + fastSubA + "/approve")
+                        .cookie(xsrf, indepAdmin2)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewNote\":\"Verified response exists on external sheet\",\"idempotencyKey\":\"adm-apr-a\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("IDEMPOTENCY_CONFLICT"));
+
         mvc.perform(post("/api/admin/submissions/" + fastSubB + "/reject")
                         .cookie(xsrf, indepAdmin)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
@@ -643,6 +673,14 @@ class SubmissionReviewPostgreSqlIT {
                 .andExpect(jsonPath("$.data.status").value("REJECTED"))
                 .andExpect(jsonPath("$.data.reviewerRole").value("ADMIN"));
 
+        // LIKE wildcard search must be escaped and return 0 false matches (m-02)
+        mvc.perform(get("/api/admin/submissions")
+                        .param("status", "ALL")
+                        .param("search", "%_")
+                        .cookie(indepAdmin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+
         assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ?", Long.class, fastAUser.getId()))
                 .isEqualTo(V1_REWARD);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_logs WHERE action IN ('SUBMISSION_MANUAL_APPROVED', 'SUBMISSION_MANUAL_REJECTED')", Integer.class))
@@ -650,5 +688,39 @@ class SubmissionReviewPostgreSqlIT {
 
         assertGlobalLedgerBalanced();
         assertNoSecretLeakInAuditLogs();
+    }
+
+    @Test
+    void freshStudentWithoutWalletRowCanReadSubmissionsMeInReadOnlyTransaction() throws Exception {
+        // B-01 regression: newly logged-in student has NO row in wallets table yet
+        Cookie freshStudentSession = loginStudent("s403-fresh@example.invalid", "Fresh Student");
+        User freshStudent = userRepository.findByEmail("s403-fresh@example.invalid").orElseThrow();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallets WHERE user_id = ?", Integer.class, freshStudent.getId()))
+                .isZero();
+
+        mvc.perform(get("/api/submissions/me").cookie(freshStudentSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.walletAvailableVnd").value(0L))
+                .andExpect(jsonPath("$.data.walletPendingVnd").value(0L))
+                .andExpect(jsonPath("$.data.walletTotalEarnedVnd").value(0L))
+                .andExpect(jsonPath("$.data.page.totalElements").value(0));
+
+        // Still no wallet row inserted as a side effect of GET /api/submissions/me
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallets WHERE user_id = ?", Integer.class, freshStudent.getId()))
+                .isZero();
+    }
+
+    @Test
+    void appealDeadlineSkipsVietnamWeekendsDeterministically() {
+        // Fixed clock: Friday 2027-01-01 10:00 +07:00 -> +3 business days = Wednesday 2027-01-06 10:00 +07:00
+        Instant fridayNotice = ZonedDateTime.of(2027, 1, 1, 10, 0, 0, 0, VN_ZONE).toInstant();
+        Instant expectedWednesday = ZonedDateTime.of(2027, 1, 6, 10, 0, 0, 0, VN_ZONE).toInstant();
+        assertThat(SubmissionReviewService.computeAppealDeadlineVn(fridayNotice, 3)).isEqualTo(expectedWednesday);
+
+        Instant saturdayNotice = ZonedDateTime.of(2027, 1, 2, 10, 0, 0, 0, VN_ZONE).toInstant();
+        assertThat(SubmissionReviewService.computeAppealDeadlineVn(saturdayNotice, 3)).isEqualTo(expectedWednesday);
+
+        Instant sundayNotice = ZonedDateTime.of(2027, 1, 3, 10, 0, 0, 0, VN_ZONE).toInstant();
+        assertThat(SubmissionReviewService.computeAppealDeadlineVn(sundayNotice, 3)).isEqualTo(expectedWednesday);
     }
 }

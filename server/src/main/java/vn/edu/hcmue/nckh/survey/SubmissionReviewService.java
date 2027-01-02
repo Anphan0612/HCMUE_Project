@@ -21,7 +21,6 @@ import vn.edu.hcmue.nckh.survey.dto.SurveySubmissionReviewItem;
 import vn.edu.hcmue.nckh.survey.dto.SurveySubmissionsPageResponse;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.wallet.WalletService;
-import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -93,6 +92,8 @@ public class SubmissionReviewService {
     private static final int MAX_REVIEW_NOTE_LENGTH = 500;
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_PAGE = 100_000;
+    private static final int MAX_SEARCH_LENGTH = 200;
     private static final int APPEAL_WINDOW_BUSINESS_DAYS = 3;
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final String HMAC_DOMAIN_PREFIX = "SUBMISSION-REVIEW-V1|";
@@ -105,6 +106,7 @@ public class SubmissionReviewService {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final String hmacSecret;
+    private final String releaseMode;
 
     public SubmissionReviewService(
             SurveyRepository surveyRepository,
@@ -113,7 +115,8 @@ public class SubmissionReviewService {
             ParticipationPolicy policy,
             JdbcTemplate jdbcTemplate,
             ObjectMapper objectMapper,
-            @Value("${app.auth.session-hmac-secret}") String hmacSecret
+            @Value("${app.auth.session-hmac-secret}") String hmacSecret,
+            @Value("${app.wallet.release-mode:SIMULATED}") String releaseMode
     ) {
         this.surveyRepository = surveyRepository;
         this.walletService = walletService;
@@ -125,6 +128,9 @@ public class SubmissionReviewService {
             throw new IllegalStateException("app.auth.session-hmac-secret must not be blank");
         }
         this.hmacSecret = hmacSecret;
+        this.releaseMode = (releaseMode == null || releaseMode.isBlank())
+                ? PricingEngine.RELEASE_MODE_SIMULATED
+                : releaseMode.trim().toUpperCase(Locale.ROOT);
     }
 
     @Transactional(readOnly = true)
@@ -148,7 +154,7 @@ public class SubmissionReviewService {
             );
         }
 
-        int safePage = Math.max(0, page);
+        int safePage = clampPage(page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
         String normalizedStatus = normalizeStatusFilter(statusFilter, "ALL");
 
@@ -183,7 +189,7 @@ public class SubmissionReviewService {
             int size
     ) {
         PrincipalAssertions.requireAdmin(admin);
-        int safePage = Math.max(0, page);
+        int safePage = clampPage(page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
         String normalizedStatus = normalizeStatusFilter(statusFilter, STATUS_MANUAL_REVIEW);
 
@@ -210,7 +216,7 @@ public class SubmissionReviewService {
         String reviewNote = normalizeOptionalNote(request == null ? null : request.reviewNote());
         String idempotencyKey = normalizeOptionalIdempotencyKey(request == null ? null : request.idempotencyKey());
         String fingerprint = computeHmacHex(
-                HMAC_DOMAIN_PREFIX + "APPROVE|CREATOR|" + surveyId + "|" + submissionId + "|" + (reviewNote == null ? "" : reviewNote)
+                HMAC_DOMAIN_PREFIX + "APPROVE|CREATOR|" + creatorId + "|" + surveyId + "|" + submissionId + "|" + (reviewNote == null ? "" : reviewNote)
         );
 
         // Canonical lock order: surveys -> submissions -> wallets (id ASC) -> wallet_holds
@@ -225,7 +231,7 @@ public class SubmissionReviewService {
         }
 
         LockedSubmission sub = lockSubmission(surveyId, submissionId);
-        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, idempotencyKey, fingerprint, STATUS_PENDING, false);
+        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, creatorId, idempotencyKey, fingerprint, STATUS_PENDING, false);
         if (replay != null) {
             return replay;
         }
@@ -260,7 +266,7 @@ public class SubmissionReviewService {
         String reason = normalizeAndValidateRejectionReason(request == null ? null : request.reason());
         String idempotencyKey = normalizeOptionalIdempotencyKey(request == null ? null : request.idempotencyKey());
         String fingerprint = computeHmacHex(
-                HMAC_DOMAIN_PREFIX + "REJECT|CREATOR|" + surveyId + "|" + submissionId + "|" + reasonCode + "|" + reason
+                HMAC_DOMAIN_PREFIX + "REJECT|CREATOR|" + creatorId + "|" + surveyId + "|" + submissionId + "|" + reasonCode + "|" + reason
         );
 
         Survey survey = surveyRepository.findByIdForUpdate(surveyId)
@@ -274,7 +280,7 @@ public class SubmissionReviewService {
         }
 
         LockedSubmission sub = lockSubmission(surveyId, submissionId);
-        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, idempotencyKey, fingerprint, STATUS_PENDING, false);
+        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, creatorId, idempotencyKey, fingerprint, STATUS_PENDING, false);
         if (replay != null) {
             return replay;
         }
@@ -310,7 +316,7 @@ public class SubmissionReviewService {
 
         Long surveyId = lookupSurveyIdBySubmissionId(submissionId);
         String fingerprint = computeHmacHex(
-                HMAC_DOMAIN_PREFIX + "APPROVE|ADMIN|" + surveyId + "|" + submissionId + "|" + (reviewNote == null ? "" : reviewNote)
+                HMAC_DOMAIN_PREFIX + "APPROVE|ADMIN|" + admin.getId() + "|" + surveyId + "|" + submissionId + "|" + (reviewNote == null ? "" : reviewNote)
         );
 
         // Lock survey FIRST, then submission to preserve canonical lock order
@@ -319,7 +325,7 @@ public class SubmissionReviewService {
         LockedSubmission sub = lockSubmission(surveyId, submissionId);
         assertAdminIndependence(admin.getId(), survey, sub.studentId());
 
-        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, idempotencyKey, fingerprint, STATUS_MANUAL_REVIEW, true);
+        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, admin.getId(), idempotencyKey, fingerprint, STATUS_MANUAL_REVIEW, true);
         if (replay != null) {
             return replay;
         }
@@ -352,7 +358,7 @@ public class SubmissionReviewService {
 
         Long surveyId = lookupSurveyIdBySubmissionId(submissionId);
         String fingerprint = computeHmacHex(
-                HMAC_DOMAIN_PREFIX + "REJECT|ADMIN|" + surveyId + "|" + submissionId + "|" + reasonCode + "|" + reason
+                HMAC_DOMAIN_PREFIX + "REJECT|ADMIN|" + admin.getId() + "|" + surveyId + "|" + submissionId + "|" + reasonCode + "|" + reason
         );
 
         Survey survey = surveyRepository.findByIdForUpdate(surveyId)
@@ -360,7 +366,7 @@ public class SubmissionReviewService {
         LockedSubmission sub = lockSubmission(surveyId, submissionId);
         assertAdminIndependence(admin.getId(), survey, sub.studentId());
 
-        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, idempotencyKey, fingerprint, STATUS_MANUAL_REVIEW, true);
+        SurveySubmissionReviewItem replay = checkIdempotencyOrAlreadyReviewed(sub, admin.getId(), idempotencyKey, fingerprint, STATUS_MANUAL_REVIEW, true);
         if (replay != null) {
             return replay;
         }
@@ -385,10 +391,21 @@ public class SubmissionReviewService {
             int page,
             int size
     ) {
-        int safePage = Math.max(0, page);
+        int safePage = clampPage(page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
         String normalizedStatus = normalizeStatusFilter(statusFilter, "ALL");
-        WalletSummaryResponse wallet = walletService.getWalletSummary(studentId);
+        // Pure read-only wallet lookup (never INSERT into wallets inside @Transactional(readOnly = true))
+        long[] walletBalances = jdbcTemplate.query(
+                "SELECT available_balance, pending_balance, total_earned FROM wallets WHERE user_id = ? AND book_code = ?",
+                rs -> rs.next()
+                        ? new long[] { rs.getLong(1), rs.getLong(2), rs.getLong(3) }
+                        : new long[] { 0L, 0L, 0L },
+                studentId,
+                PricingEngine.RELEASE_MODE_SIMULATED
+        );
+        if (walletBalances == null) {
+            walletBalances = new long[] { 0L, 0L, 0L };
+        }
 
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" WHERE sub.student_id = ?");
@@ -439,16 +456,16 @@ public class SubmissionReviewService {
                         rs.getString("rejection_reason"),
                         ParticipationPolicy.getInstant(rs, "rejection_notice_at"),
                         ParticipationPolicy.getInstant(rs, "appeal_deadline_at"),
-                        PricingEngine.RELEASE_MODE_SIMULATED
+                        releaseMode
                 ),
                 queryArgs.toArray()
         );
 
         return new StudentSubmissionHistoryResponse(
-                wallet.availableBalance(),
-                wallet.pendingBalance(),
-                wallet.totalEarned(),
-                wallet.releaseMode(),
+                walletBalances[0],
+                walletBalances[1],
+                walletBalances[2],
+                releaseMode,
                 new PagedResponse<>(items, safePage, safeSize, totalElements, totalPages)
         );
     }
@@ -472,6 +489,7 @@ public class SubmissionReviewService {
                     "SUBMISSION_MISSING_ESCROW_SNAPSHOT"
             );
         }
+        assertIdempotencyKeyNotUsedOnAnotherSubmission(actorUserId, idempotencyKey, sub.id());
 
         Instant serverNow = policy.getDbNowMicros();
         int updatedRows = jdbcTemplate.update(
@@ -501,7 +519,7 @@ public class SubmissionReviewService {
                 survey.getId()
         );
 
-        boolean hasMoreInFlight = policy.countInFlightSlotsForSurvey(survey.getId(), serverNow) > 0;
+        boolean hasMoreInFlight = hasAnyInFlightObligation(survey.getId());
         long journalId = walletService.approvePendingSubmission(
                 survey.getCreatorId(),
                 sub.studentId(),
@@ -562,6 +580,7 @@ public class SubmissionReviewService {
                     "SUBMISSION_MISSING_ESCROW_SNAPSHOT"
             );
         }
+        assertIdempotencyKeyNotUsedOnAnotherSubmission(actorUserId, idempotencyKey, sub.id());
 
         Instant noticeAt = policy.getDbNowMicros();
         Instant appealDeadline = computeAppealDeadlineVn(noticeAt, APPEAL_WINDOW_BUSINESS_DAYS);
@@ -633,6 +652,7 @@ public class SubmissionReviewService {
 
     private SurveySubmissionReviewItem checkIdempotencyOrAlreadyReviewed(
             LockedSubmission sub,
+            long actorUserId,
             String idempotencyKey,
             String fingerprint,
             String expectedStatus,
@@ -640,7 +660,8 @@ public class SubmissionReviewService {
     ) {
         if (idempotencyKey != null && sub.reviewIdempotencyKey() != null
                 && idempotencyKey.equals(sub.reviewIdempotencyKey())) {
-            boolean matches = sub.reviewRequestFingerprint() != null
+            boolean sameActor = sub.reviewedBy() != null && sub.reviewedBy() == actorUserId;
+            boolean matches = sameActor && sub.reviewRequestFingerprint() != null
                     && MessageDigest.isEqual(
                             sub.reviewRequestFingerprint().getBytes(StandardCharsets.UTF_8),
                             fingerprint.getBytes(StandardCharsets.UTF_8)
@@ -661,6 +682,43 @@ public class SubmissionReviewService {
             return null; // Caller throws MANUAL_REVIEW_ADMIN_ONLY with clear message
         }
         return null;
+    }
+
+    private void assertIdempotencyKeyNotUsedOnAnotherSubmission(long actorUserId, String idempotencyKey, long currentSubmissionId) {
+        if (idempotencyKey == null) return;
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE reviewed_by = ? AND review_idempotency_key = ? AND id <> ?",
+                Integer.class,
+                actorUserId,
+                idempotencyKey,
+                currentSubmissionId
+        );
+        if (count != null && count > 0) {
+            throw new BusinessException(
+                    "Mã chống lặp (idempotencyKey) đã được dùng cho một phản hồi khác.",
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_CONFLICT"
+            );
+        }
+    }
+
+    /**
+     * Counts ALL ATT_STARTED attempts (including overdue unswept ones whose funds are still in attempt_reserved)
+     * plus all non-finalized submissions so wallet_holds.status never flips to SETTLED prematurely.
+     */
+    private boolean hasAnyInFlightObligation(long surveyId) {
+        Integer activeAttempts = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND state = 'ATT_STARTED'",
+                Integer.class,
+                surveyId
+        );
+        Integer inFlightSubmissions = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE survey_id = ? AND status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED')",
+                Integer.class,
+                surveyId
+        );
+        return (activeAttempts != null && activeAttempts > 0)
+                || (inFlightSubmissions != null && inFlightSubmissions > 0);
     }
 
     private void assertAdminIndependence(long adminId, Survey survey, long studentId) {
@@ -701,7 +759,7 @@ public class SubmissionReviewService {
 
     private LockedSubmission lockSubmission(long surveyId, long submissionId) {
         List<LockedSubmission> rows = jdbcTemplate.query(
-                "SELECT id, survey_id, student_id, attempt_ref, status, review_idempotency_key,"
+                "SELECT id, survey_id, student_id, attempt_ref, status, reviewed_by, review_idempotency_key,"
                         + " review_request_fingerprint, reserved_price_vnd, reserved_reward_vnd, reserved_fee_vnd"
                         + " FROM submissions WHERE id = ? AND survey_id = ? FOR UPDATE",
                 (rs, rowNum) -> new LockedSubmission(
@@ -710,6 +768,7 @@ public class SubmissionReviewService {
                         rs.getLong("student_id"),
                         rs.getString("attempt_ref"),
                         rs.getString("status"),
+                        getNullableLong(rs, "reviewed_by"),
                         rs.getString("review_idempotency_key"),
                         rs.getString("review_request_fingerprint"),
                         getNullableLong(rs, "reserved_price_vnd"),
@@ -825,7 +884,7 @@ public class SubmissionReviewService {
                 getNullableLong(rs, "reserved_reward_vnd"),
                 getNullableLong(rs, "reserved_fee_vnd"),
                 getNullableLong(rs, "decision_journal_id"),
-                PricingEngine.RELEASE_MODE_SIMULATED
+                releaseMode
         );
     }
 
@@ -840,18 +899,29 @@ public class SubmissionReviewService {
             args.add(normalizedStatus);
         }
         String trimmedSearch = search == null ? "" : search.trim();
+        if (trimmedSearch.length() > MAX_SEARCH_LENGTH) {
+            throw new BusinessException("Từ khóa tìm kiếm không được vượt quá 200 ký tự.", HttpStatus.BAD_REQUEST, "INVALID_SEARCH");
+        }
         if (!trimmedSearch.isEmpty()) {
-            String pattern = "%" + trimmedSearch.toLowerCase(Locale.ROOT) + "%";
-            where.append(" AND (LOWER(COALESCE(sub.attempt_ref, '')) LIKE ?"
-                    + " OR LOWER(COALESCE(u.full_name, '')) LIKE ?"
-                    + " OR LOWER(COALESCE(u.mssv, '')) LIKE ?)");
+            String escaped = trimmedSearch.toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
+            String pattern = "%" + escaped + "%";
+            where.append(" AND (LOWER(COALESCE(sub.attempt_ref, '')) LIKE ? ESCAPE '\\'"
+                    + " OR LOWER(COALESCE(u.full_name, '')) LIKE ? ESCAPE '\\'"
+                    + " OR LOWER(COALESCE(u.mssv, '')) LIKE ? ESCAPE '\\')");
             args.add(pattern);
             args.add(pattern);
             args.add(pattern);
         }
     }
 
-    static Instant computeAppealDeadlineVn(Instant noticeAt, int businessDays) {
+    private static int clampPage(int page) {
+        return Math.min(Math.max(0, page), MAX_PAGE);
+    }
+
+    public static Instant computeAppealDeadlineVn(Instant noticeAt, int businessDays) {
         ZonedDateTime cursor = noticeAt.atZone(ParticipationPolicy.VN_ZONE);
         int added = 0;
         while (added < businessDays) {
@@ -899,7 +969,8 @@ public class SubmissionReviewService {
 
     private static String normalizeAndValidateRejectionReason(String raw) {
         String trimmed = raw == null ? "" : raw.trim();
-        if (trimmed.length() < MIN_REJECTION_REASON_LENGTH || trimmed.length() > MAX_REJECTION_REASON_LENGTH) {
+        int codePoints = trimmed.codePointCount(0, trimmed.length());
+        if (codePoints < MIN_REJECTION_REASON_LENGTH || codePoints > MAX_REJECTION_REASON_LENGTH) {
             throw new BusinessException(
                     "Lý do từ chối phải từ 10 đến 500 ký tự để sinh viên nắm rõ và có thể khiếu nại.",
                     HttpStatus.BAD_REQUEST,
@@ -952,7 +1023,7 @@ public class SubmissionReviewService {
         try {
             return objectMapper.writeValueAsString(data);
         } catch (JsonProcessingException ex) {
-            return "{}";
+            throw new IllegalStateException("Unable to serialize submission review audit metadata", ex);
         }
     }
 
@@ -972,6 +1043,7 @@ public class SubmissionReviewService {
             long studentId,
             String attemptRef,
             String status,
+            Long reviewedBy,
             String reviewIdempotencyKey,
             String reviewRequestFingerprint,
             Long reservedPriceVnd,
