@@ -19,7 +19,6 @@ public class WalletService {
         this.ledgerService = ledgerService;
     }
 
-    @Transactional
     public WalletSummaryResponse getWalletSummary(Long userId) {
         return ledgerService.getWalletSummary(userId);
     }
@@ -184,7 +183,6 @@ public class WalletService {
         );
     }
 
-    @Transactional(readOnly = true)
     public WalletPendingBreakdown computeWalletPendingBreakdown(Long userId) {
         return ledgerService.computeWalletPendingBreakdown(userId);
     }

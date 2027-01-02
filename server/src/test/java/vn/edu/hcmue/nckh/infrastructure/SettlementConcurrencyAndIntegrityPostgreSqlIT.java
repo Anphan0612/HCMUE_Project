@@ -692,6 +692,46 @@ class SettlementConcurrencyAndIntegrityPostgreSqlIT {
         assertReconciliationHealthy(adminSession);
     }
 
+    @Test
+    void concurrentFirstTimeWalletMeReadsSucceedAtRepeatableReadWithoutInsertingWalletRow() throws Exception {
+        String email = "s404-first-read@example.invalid";
+        Cookie studentSession = loginStudent(email, "First Read Student");
+        User student = userRepository.findByEmail(email).orElseThrow();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM wallets WHERE user_id = ?",
+                Long.class,
+                student.getId()
+        )).isZero();
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<MvcResult> results = runConcurrent(pool, 4, idx ->
+                    mvc.perform(get("/api/wallet/me").cookie(studentSession))
+                            .andReturn()
+            );
+            for (MvcResult res : results) {
+                assertThat(res.getResponse().getStatus()).isEqualTo(200);
+                JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+                assertThat(data.path("walletId").isNull()).isTrue();
+                assertThat(data.path("availableBalance").asLong()).isZero();
+                assertThat(data.path("pendingBalance").asLong()).isZero();
+                assertThat(data.path("studentPendingRewardVnd").asLong()).isZero();
+                assertThat(data.path("studentWithdrawingVnd").asLong()).isZero();
+                assertThat(data.path("creatorSurveyEscrowVnd").asLong()).isZero();
+            }
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
+        }
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM wallets WHERE user_id = ?",
+                Long.class,
+                student.getId()
+        )).isZero();
+    }
+
     @FunctionalInterface
     private interface IndexedTask<T> {
         T run(int idx) throws Exception;
@@ -705,7 +745,7 @@ class SettlementConcurrencyAndIntegrityPostgreSqlIT {
             final int idx = i;
             futures.add(pool.submit(() -> {
                 ready.countDown();
-                start.await(5, TimeUnit.SECONDS);
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
                 return task.run(idx);
             }));
         }

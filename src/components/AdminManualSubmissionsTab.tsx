@@ -89,7 +89,6 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       mutationEpochRef.current += 1;
     };
   }, []);
-  onApiErrorRef.current = onApiError;
 
   const [statusFilter, setStatusFilter] = useState<'MANUAL_REVIEW' | 'ALL' | 'APPROVED' | 'REJECTED'>('MANUAL_REVIEW');
   const [searchInput, setSearchInput] = useState('');
@@ -104,7 +103,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
   const [reasonError, setReasonError] = useState<string | null>(null);
   const [actionKeys, setActionKeys] = useState<Record<string, string>>({});
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (suppressGenericError = false): Promise<boolean> => {
     const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
@@ -114,16 +113,24 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
         page,
         size: 15,
       });
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return false;
       const maxPage = res.totalPages > 0 ? res.totalPages - 1 : 0;
       if (page > maxPage) {
         setPage(maxPage);
-        return;
+        return true;
       }
       setPaged(res);
+      return true;
     } catch (err) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      onApiErrorRef.current(err, 'Không thể tải hàng chờ kiểm duyệt phản hồi.');
+      if (!mountedRef.current || seq !== reqSeqRef.current) return false;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        onApiErrorRef.current(err, 'Phiên quản trị đã hết hạn.');
+        return false;
+      }
+      if (!suppressGenericError) {
+        onApiErrorRef.current(err, 'Không thể tải hàng chờ kiểm duyệt phản hồi.');
+      }
+      return false;
     } finally {
       if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
@@ -163,12 +170,9 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       clearKey(slot);
       onStatus(res.message);
-      try {
-        await loadQueue();
-      } catch {
-        if (mountedRef.current && epoch === mutationEpochRef.current) {
-          onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
-        }
+      const refreshed = await loadQueue(true);
+      if (!refreshed && mountedRef.current && epoch === mutationEpochRef.current) {
+        onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
       }
     } catch (err) {
       if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
@@ -217,12 +221,9 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       setRejectTarget(null);
       setReasonText('');
       onStatus(res.message);
-      try {
-        await loadQueue();
-      } catch {
-        if (mountedRef.current && epoch === mutationEpochRef.current) {
-          onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
-        }
+      const refreshed = await loadQueue(true);
+      if (!refreshed && mountedRef.current && epoch === mutationEpochRef.current) {
+        onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
       }
     } catch (err) {
       if (!mountedRef.current || epoch !== mutationEpochRef.current) return;

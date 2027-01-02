@@ -322,6 +322,13 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         setLedgerPage(journalsRes.value.page);
         setLedgerTotalPages(Math.max(1, journalsRes.value.totalPages));
       } else {
+        if (
+          journalsRes.reason instanceof AuthApiError &&
+          (journalsRes.reason.status === 401 || journalsRes.reason.errorCode === 'MFA_REQUIRED')
+        ) {
+          handleApiError(journalsRes.reason, 'Phiên quản trị đã hết hạn.');
+          return;
+        }
         handleApiError(journalsRes.reason, 'Không thể tải nhật ký sổ cái bất biến.');
       }
       applyReconciliationOutcome(reconRes);
@@ -1216,7 +1223,7 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
 
             {ledgerReconciliation && (
               <div
-                role={ledgerReconciliation.allInvariantsMatch ? 'status' : 'alert'}
+                role={ledgerReconciliation.allInvariantsMatch && !reconStale ? 'status' : 'alert'}
                 className={`rounded-lg border p-3.5 text-xs space-y-2 ${
                   ledgerReconciliation.allInvariantsMatch && !reconStale
                     ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
@@ -1227,7 +1234,9 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold flex items-center gap-1.5">
-                    {ledgerReconciliation.allInvariantsMatch ? (
+                    {reconStale ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-700" aria-hidden="true" />
+                    ) : ledgerReconciliation.allInvariantsMatch ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
                     ) : (
                       <AlertTriangle className="w-4 h-4 text-rose-700" aria-hidden="true" />

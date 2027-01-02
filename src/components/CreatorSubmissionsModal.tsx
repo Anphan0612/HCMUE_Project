@@ -453,9 +453,9 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-0.5">
-                  <h2 className="font-semibold text-rose-950 text-sm">
+                  <h3 className="font-semibold text-rose-950 text-sm">
                     Từ chối phản hồi {rejectTarget.attemptRef ?? `#${rejectTarget.submissionId}`}
-                  </h2>
+                  </h3>
                   <p className="text-rose-900">
                     Theo <strong>FR-33</strong>: từ chối <strong>không</strong> ghi thưởng khả dụng và <strong>không</strong> thu phí. Khoản ngân sách giữ trong dự phòng khiếu nại 3 ngày làm việc.
                   </p>

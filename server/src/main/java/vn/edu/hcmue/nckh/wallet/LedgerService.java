@@ -24,6 +24,7 @@ import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
 import vn.edu.hcmue.nckh.wallet.dto.WalletTransactionResponse;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -195,10 +196,25 @@ public class LedgerService {
         return debitTotal;
     }
 
-    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public WalletSummaryResponse getWalletSummary(long userId) {
-        ensureWalletRowExists(userId);
-        WalletRow wallet = loadWalletByUserId(userId);
+        WalletRow wallet = findWalletByUserId(userId);
+        if (wallet == null) {
+            return new WalletSummaryResponse(
+                    null,
+                    userId,
+                    BOOK_SIMULATED,
+                    releaseMode,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    List.of(),
+                    List.of()
+            );
+        }
 
         List<WalletHoldResponse> activeHolds = jdbcTemplate.query(
                 """
@@ -536,9 +552,10 @@ public class LedgerService {
     private static long toExactLong(Object value) {
         if (value == null) return 0L;
         if (value instanceof BigDecimal bd) return bd.longValueExact();
+        if (value instanceof BigInteger bi) return bi.longValueExact();
         if (value instanceof Long l) return l;
         if (value instanceof Integer i) return i.longValue();
-        return BigDecimal.valueOf(((Number) value).longValue()).longValueExact();
+        return new BigDecimal(value.toString()).longValueExact();
     }
 
     @Transactional
@@ -2709,6 +2726,20 @@ public class LedgerService {
                 userId,
                 BOOK_SIMULATED
         );
+    }
+
+    private WalletRow findWalletByUserId(long userId) {
+        List<WalletRow> rows = jdbcTemplate.query(
+                """
+                SELECT id, user_id, book_code, available_balance, pending_balance, total_earned, version
+                FROM wallets
+                WHERE user_id = ? AND book_code = ?
+                """,
+                this::mapWalletRow,
+                userId,
+                BOOK_SIMULATED
+        );
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private WalletRow loadWalletByUserId(long userId) {

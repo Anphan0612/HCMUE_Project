@@ -246,7 +246,7 @@ export interface PricingQuoteData {
 }
 
 export interface WalletSummaryData {
-  walletId: number;
+  walletId: number | null;
   userId: number;
   bookCode: string;
   releaseMode: string;
