@@ -589,3 +589,53 @@ export async function fetchMyParticipations(): Promise<MyParticipationsData> {
   const envelope = await parseJsonEnvelope<MyParticipationsData>(response);
   return envelope.data as MyParticipationsData;
 }
+
+export type SubmissionStatus =
+  | 'PENDING'
+  | 'MANUAL_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'AUTO_APPROVED'
+  | 'DISPUTED'
+  | 'REJECTED_FINAL';
+
+export interface AttemptSubmissionResult {
+  submissionId: number;
+  attemptId: number;
+  participationId: number;
+  surveyId: number;
+  surveyTitle: string;
+  attemptRef: string;
+  attemptState: AttemptState;
+  submissionStatus: SubmissionStatus;
+  tooFastFlag: boolean;
+  elapsedSeconds: number;
+  minDurationSeconds: number;
+  reservedRewardVnd: number;
+  submittedAt: string;
+  autoApproveDueAt: string | null;
+  serverNow: string;
+  codeAttemptsUsed: number;
+  allowedCodeAttempts: number;
+  releaseMode: string;
+}
+
+export async function submitSurveyAttempt(
+  surveyId: number,
+  attemptId: number,
+  completionCode: string,
+  idempotencyKey?: string
+): Promise<{ submission: AttemptSubmissionResult; message: string }> {
+  const payload = idempotencyKey
+    ? { completionCode, idempotencyKey }
+    : { completionCode };
+  const envelope = await requestWithCsrf<AttemptSubmissionResult>(
+    'POST',
+    `/api/surveys/${surveyId}/attempts/${attemptId}/submit`,
+    payload
+  );
+  return {
+    submission: envelope.data as AttemptSubmissionResult,
+    message: envelope.message,
+  };
+}

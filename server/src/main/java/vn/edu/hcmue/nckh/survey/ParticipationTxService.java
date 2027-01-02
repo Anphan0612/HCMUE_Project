@@ -177,9 +177,9 @@ public class ParticipationTxService {
             );
         }
 
-        // 7. Capacity & self-declared profile eligibility (counting live ATT_STARTED slots)
-        int activeForSurvey = policy.countLiveActiveAttemptsForSurvey(surveyId, opNow);
-        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, activeForSurvey);
+        // 7. Capacity & self-declared profile eligibility (counting live ATT_STARTED + in-flight submissions)
+        int inFlightSlots = policy.countInFlightSlotsForSurvey(surveyId, opNow);
+        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, inFlightSlots);
         if (!eligibility.acceptingParticipation()) {
             String blockReason = eligibility.participationBlockReason();
             if (SurveyEligibilityEvaluator.BLOCK_FULL.equals(blockReason)) {

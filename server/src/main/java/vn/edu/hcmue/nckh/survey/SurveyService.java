@@ -683,8 +683,15 @@ public class SurveyService {
                 studentId,
                 Timestamp.from(opNow)
         );
+        Integer inFlightSubmissionsObj = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE survey_id = ? AND status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED')",
+                Integer.class,
+                surveyId
+        );
         int otherActiveAttempts = otherActiveAttemptsObj == null ? 0 : otherActiveAttemptsObj;
-        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, otherActiveAttempts);
+        int inFlightSubmissions = inFlightSubmissionsObj == null ? 0 : inFlightSubmissionsObj;
+        int otherInFlightSlots = otherActiveAttempts + inFlightSubmissions;
+        SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, student, opNow, otherInFlightSlots);
 
         if (!"ACTIVE".equalsIgnoreCase(survey.getStatus())) {
             throw new BusinessException(
@@ -845,7 +852,7 @@ public class SurveyService {
                         ParticipationPolicy.STATE_STARTED,
                         Timestamp.from(opNow)
                 );
-                boolean hasMoreActive = remainingActiveObj != null && remainingActiveObj > 0;
+                boolean hasMoreInFlight = (remainingActiveObj != null && remainingActiveObj > 0) || inFlightSubmissions > 0;
                 walletService.settleSurveyAttemptFromReserved(
                         survey.getCreatorId(),
                         studentId,
@@ -856,7 +863,7 @@ public class SurveyService {
                         reservedFee,
                         attemptRef,
                         survey.getTitle(),
-                        hasMoreActive
+                        hasMoreInFlight
                 );
                 return;
             }
@@ -879,7 +886,7 @@ public class SurveyService {
                 rewardPerResponse,
                 platformFee,
                 survey.getTitle(),
-                otherActiveAttempts > 0
+                otherInFlightSlots > 0
         );
     }
 
