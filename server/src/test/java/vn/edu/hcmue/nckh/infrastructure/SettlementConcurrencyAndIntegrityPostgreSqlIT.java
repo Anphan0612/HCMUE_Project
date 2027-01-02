@@ -673,7 +673,7 @@ class SettlementConcurrencyAndIntegrityPostgreSqlIT {
         }
         long overdueAttemptId = startAttempt(xsrf, studentB, surveyOverdue);
         jdbc.update(
-                "UPDATE attempts SET expires_at = clock_timestamp() - INTERVAL '5 minutes' WHERE id = ?",
+                "UPDATE attempts SET started_at = clock_timestamp() - INTERVAL '30 minutes', expires_at = clock_timestamp() - INTERVAL '5 minutes' WHERE id = ?",
                 overdueAttemptId
         );
         for (Long sid : overdueSubs) {
