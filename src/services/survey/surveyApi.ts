@@ -253,6 +253,9 @@ export interface WalletSummaryData {
   availableBalance: number;
   pendingBalance: number;
   totalEarned: number;
+  studentPendingRewardVnd?: number;
+  studentWithdrawingVnd?: number;
+  creatorSurveyEscrowVnd?: number;
 }
 
 export interface SurveyDraftPayload {

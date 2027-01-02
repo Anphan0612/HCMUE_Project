@@ -60,8 +60,17 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
 }) => {
   const tableCaptionId = useId();
   const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const onSessionExpiredRef = useRef(onSessionExpired);
   onSessionExpiredRef.current = onSessionExpired;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+    };
+  }, []);
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(0);
@@ -75,17 +84,17 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
     setError(null);
     try {
       const result = await fetchMySubmissions({ status: statusFilter, page, size: 15 });
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setData(result);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể tải lịch sử phản hồi.');
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
   }, [statusFilter, page]);
 

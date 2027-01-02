@@ -624,12 +624,14 @@ class SettlementConcurrencyAndIntegrityPostgreSqlIT {
         User creator = userRepository.findByEmail("s404-reg-creator@example.invalid").orElseThrow();
         seedSimulatedCredit(xsrf, adminSession, creator.getId(), SEED_CREDIT);
 
+        // Create research group owned by creator so survey creation succeeds, then transfer ownership to groupAdmin
         Long groupId = jdbc.queryForObject(
                 "INSERT INTO research_groups (owner_user_id, name) VALUES (?, 'S404 Conflict Group') RETURNING id",
                 Long.class,
-                groupAdmin.getId()
+                creator.getId()
         );
         long surveyA = createAndApproveSurvey(xsrf, creatorSession, adminSession, "Reg Survey A", groupId);
+        jdbc.update("UPDATE research_groups SET owner_user_id = ? WHERE id = ?", groupAdmin.getId(), groupId);
         long surveyB = createAndApproveSurvey(xsrf, creatorSession, adminSession, "Reg Survey B", null);
 
         long subFromB = startAndSubmitAttempt(xsrf, studentA, surveyB, false);
@@ -661,19 +663,30 @@ class SettlementConcurrencyAndIntegrityPostgreSqlIT {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("ADMIN_CONFLICT_OF_INTEREST"));
 
-        // Overdue unswept ATT_STARTED attempt keeps wallet_holds.status = ACTIVE even when last submission is approved
-        long overdueAttemptId = startAttempt(xsrf, studentB, surveyB);
+        // M-03: drain wallet_holds.remaining_vnd to 0L (9 submitted + 1 overdue ATT_STARTED on TARGET_N=10 survey),
+        // then approve the 9th submission and assert BOTH remaining_vnd == 0L AND status == 'ACTIVE'
+        long surveyOverdue = createAndApproveSurvey(xsrf, creatorSession, adminSession, "Reg Overdue Drain", null);
+        List<Long> overdueSubs = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            Cookie sSession = loginStudent("s404-drain-" + i + "@example.invalid", "Drain Student " + i);
+            overdueSubs.add(startAndSubmitAttempt(xsrf, sSession, surveyOverdue, false));
+        }
+        long overdueAttemptId = startAttempt(xsrf, studentB, surveyOverdue);
         jdbc.update(
                 "UPDATE attempts SET expires_at = clock_timestamp() - INTERVAL '5 minutes' WHERE id = ?",
                 overdueAttemptId
         );
-        mvc.perform(post("/api/surveys/" + surveyB + "/submissions/" + subFromB + "/approve")
-                        .cookie(xsrf, creatorSession)
-                        .header("X-XSRF-TOKEN", xsrf.getValue())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idempotencyKey\":\"overdue-hold-check\"}"))
-                .andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE survey_id = ?", String.class, surveyB))
+        for (Long sid : overdueSubs) {
+            mvc.perform(post("/api/surveys/" + surveyOverdue + "/submissions/" + sid + "/approve")
+                            .cookie(xsrf, creatorSession)
+                            .header("X-XSRF-TOKEN", xsrf.getValue())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idempotencyKey\":\"drain-apr-" + sid + "\"}"))
+                    .andExpect(status().isOk());
+        }
+        assertThat(jdbc.queryForObject("SELECT remaining_vnd FROM wallet_holds WHERE survey_id = ?", Long.class, surveyOverdue))
+                .isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM wallet_holds WHERE survey_id = ?", String.class, surveyOverdue))
                 .isEqualTo("ACTIVE");
 
         assertReconciliationHealthy(adminSession);

@@ -86,6 +86,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   const rejectReasonId = useId();
   const rejectErrorId = useId();
   const reqSeqRef = useRef(0);
+  const mutationEpochRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const onSessionExpiredRef = useRef(onSessionExpired);
@@ -94,6 +95,8 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
+      mutationEpochRef.current += 1;
     };
   }, []);
   onSessionExpiredRef.current = onSessionExpired;
@@ -136,17 +139,18 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       const maxPage = result.page.totalPages > 0 ? result.page.totalPages - 1 : 0;
       if (page > maxPage) {
         setPage(maxPage);
+        return;
       }
       setData(result);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể tải danh sách phản hồi.');
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
   }, [surveyId, statusFilter, appliedSearch, page]);
 
@@ -161,25 +165,27 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) {
-      reqSeqRef.current += 1;
-      busyRef.current = false;
-      setBusyId(null);
-      setData(null);
-      setError(null);
-      setNotice(null);
-      setRejectTarget(null);
-      setRejectReasonText('');
-      setRejectError(null);
-      setActionKeyMap({});
-      setCopiedRef(null);
-      setCopyFailedRef(null);
-      setStatusFilter('ALL');
-      setSearchInput('');
-      setAppliedSearch('');
-      setPage(0);
-      return;
-    }
+    reqSeqRef.current += 1;
+    mutationEpochRef.current += 1;
+    busyRef.current = false;
+    setBusyId(null);
+    setData(null);
+    setError(null);
+    setNotice(null);
+    setRejectTarget(null);
+    setRejectReasonText('');
+    setRejectError(null);
+    setActionKeyMap({});
+    setCopiedRef(null);
+    setCopyFailedRef(null);
+    setStatusFilter('ALL');
+    setSearchInput('');
+    setAppliedSearch('');
+    setPage(0);
+  }, [isOpen, surveyId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     void loadSubmissions();
   }, [isOpen, loadSubmissions]);
 
@@ -213,7 +219,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
     if (surveyId === null || busyRef.current) return;
-    const seq = reqSeqRef.current;
+    const epoch = mutationEpochRef.current;
     const mapKey = `approve-${item.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'apr');
     busyRef.current = true;
@@ -222,13 +228,19 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
     setNotice(null);
     try {
       const res = await approveSurveySubmission(surveyId, item.submissionId, { idempotencyKey });
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       clearKey(mapKey);
       setNotice(res.message);
-      await loadSubmissions();
-      if (mountedRef.current) onReviewedRef.current?.();
+      try {
+        await loadSubmissions();
+        if (mountedRef.current && epoch === mutationEpochRef.current) onReviewedRef.current?.();
+      } catch {
+        if (mountedRef.current && epoch === mutationEpochRef.current) {
+          setNotice(`${res.message} (Vui lòng làm mới danh sách để cập nhật dữ liệu mới nhất.)`);
+        }
+      }
     } catch (err) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(mapKey);
         onSessionExpiredRef.current();
@@ -239,7 +251,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       }
       setError(err instanceof Error ? err.message : 'Không thể duyệt phản hồi.');
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
+      if (mountedRef.current && epoch === mutationEpochRef.current) {
         busyRef.current = false;
         setBusyId(null);
       }
@@ -255,7 +267,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       setRejectError('Lý do từ chối phải từ 10 đến 500 ký tự.');
       return;
     }
-    const seq = reqSeqRef.current;
+    const epoch = mutationEpochRef.current;
     const mapKey = `reject-${rejectTarget.submissionId}`;
     const idempotencyKey = getOrCreateKey(mapKey, 'rej');
     busyRef.current = true;
@@ -269,15 +281,21 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
         reason: trimmed,
         idempotencyKey,
       });
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       clearKey(mapKey);
       setRejectTarget(null);
       setRejectReasonText('');
       setNotice(res.message);
-      await loadSubmissions();
-      if (mountedRef.current) onReviewedRef.current?.();
+      try {
+        await loadSubmissions();
+        if (mountedRef.current && epoch === mutationEpochRef.current) onReviewedRef.current?.();
+      } catch {
+        if (mountedRef.current && epoch === mutationEpochRef.current) {
+          setNotice(`${res.message} (Vui lòng làm mới danh sách để cập nhật dữ liệu mới nhất.)`);
+        }
+      }
     } catch (err) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(mapKey);
         onSessionExpiredRef.current();
@@ -288,7 +306,7 @@ export const CreatorSubmissionsModal: React.FC<CreatorSubmissionsModalProps> = (
       }
       setRejectError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
+      if (mountedRef.current && epoch === mutationEpochRef.current) {
         busyRef.current = false;
         setBusyId(null);
       }

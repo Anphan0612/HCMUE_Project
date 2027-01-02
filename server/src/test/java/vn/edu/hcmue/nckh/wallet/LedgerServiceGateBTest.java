@@ -86,5 +86,21 @@ class LedgerServiceGateBTest {
                     assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
                     assertThat(be.getErrorCode()).isEqualTo("SIMULATED_MODE_REQUIRED");
                 });
+
+        assertThatThrownBy(() -> realModeLedger.holdBudget(2L, 50_000L, 10L, "Test", "hold-gateb-1"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(be.getErrorCode()).isEqualTo("SIMULATED_MODE_REQUIRED");
+                });
+
+        assertThatThrownBy(() -> realModeLedger.rewardStudent(2L, 3_000L, 10L, "Test"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(be.getErrorCode()).isEqualTo("SIMULATED_MODE_REQUIRED");
+                });
     }
 }

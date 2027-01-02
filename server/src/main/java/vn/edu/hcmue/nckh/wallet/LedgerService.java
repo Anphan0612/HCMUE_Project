@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
@@ -22,6 +23,7 @@ import vn.edu.hcmue.nckh.wallet.dto.WalletPendingBreakdown;
 import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
 import vn.edu.hcmue.nckh.wallet.dto.WalletTransactionResponse;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -193,7 +195,7 @@ public class LedgerService {
         return debitTotal;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public WalletSummaryResponse getWalletSummary(long userId) {
         ensureWalletRowExists(userId);
         WalletRow wallet = loadWalletByUserId(userId);
@@ -271,7 +273,7 @@ public class LedgerService {
      * student_pending (unapproved rewards, non-withdrawable), student_withdrawing, and creator escrow
      * (survey_free + attempt_reserved). Returns ZERO if the user has no wallet row yet.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public WalletPendingBreakdown computeWalletPendingBreakdown(long userId) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 """
@@ -295,22 +297,27 @@ public class LedgerService {
         long creatorEscrow = 0L;
         for (Map<String, Object> row : rows) {
             String account = (String) row.get("account_code");
-            long net = ((Number) row.get("net_vnd")).longValue();
+            long net = toExactLong(row.get("net_vnd"));
+            if (net < 0L) {
+                throw new IllegalStateException(
+                        "Negative simulated ledger bucket detected for userId=" + userId + ", account=" + account + ", net=" + net
+                );
+            }
             if (ACCOUNT_STUDENT_PENDING.equals(account)) {
-                studentPending = Math.max(0L, net);
+                studentPending = net;
             } else if (ACCOUNT_STUDENT_WITHDRAWING.equals(account)) {
-                studentWithdrawing = Math.max(0L, net);
+                studentWithdrawing = net;
             } else if (ACCOUNT_SURVEY_FREE.equals(account) || ACCOUNT_ATTEMPT_RESERVED.equals(account)) {
                 creatorEscrow = Math.addExact(creatorEscrow, net);
             }
         }
-        return new WalletPendingBreakdown(studentPending, studentWithdrawing, Math.max(0L, creatorEscrow));
+        return new WalletPendingBreakdown(studentPending, studentWithdrawing, creatorEscrow);
     }
 
     /**
      * Pure read-only global reconciliation across SIMULATED ledger journals, entries, wallets, and active holds (S4-04).
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public LedgerReconciliationResponse reconcileSimulatedLedger() {
         Map<String, Object> totals = jdbcTemplate.queryForMap(
                 """
@@ -325,7 +332,8 @@ public class LedgerService {
                         LEFT JOIN ledger_entries e ON e.journal_id = j.id
                         WHERE j.book_code = ?
                         GROUP BY j.id
-                        HAVING COALESCE(SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount_vnd ELSE 0 END), 0)
+                        HAVING COUNT(e.id) = 0
+                            OR COALESCE(SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount_vnd ELSE 0 END), 0)
                             <> COALESCE(SUM(CASE WHEN e.direction = 'CREDIT' THEN e.amount_vnd ELSE 0 END), 0)
                     ) u) AS unbalanced_count,
                     (SELECT COALESCE(SUM(available_balance), 0) FROM wallets WHERE book_code = ?) AS wallet_avail_col,
@@ -336,14 +344,14 @@ public class LedgerService {
                 BOOK_SIMULATED, BOOK_SIMULATED, BOOK_SIMULATED, BOOK_SIMULATED
         );
 
-        long journalCount = ((Number) totals.get("journal_count")).longValue();
-        long entryCount = ((Number) totals.get("entry_count")).longValue();
-        long totalDebitVnd = ((Number) totals.get("total_debit")).longValue();
-        long totalCreditVnd = ((Number) totals.get("total_credit")).longValue();
-        long unbalancedJournalCount = ((Number) totals.get("unbalanced_count")).longValue();
-        long totalWalletAvailableCol = ((Number) totals.get("wallet_avail_col")).longValue();
-        long totalWalletPendingCol = ((Number) totals.get("wallet_pending_col")).longValue();
-        long totalActiveHoldCol = ((Number) totals.get("active_hold_col")).longValue();
+        long journalCount = toExactLong(totals.get("journal_count"));
+        long entryCount = toExactLong(totals.get("entry_count"));
+        long totalDebitVnd = toExactLong(totals.get("total_debit"));
+        long totalCreditVnd = toExactLong(totals.get("total_credit"));
+        long unbalancedJournalCount = toExactLong(totals.get("unbalanced_count"));
+        long totalWalletAvailableCol = toExactLong(totals.get("wallet_avail_col"));
+        long totalWalletPendingCol = toExactLong(totals.get("wallet_pending_col"));
+        long totalActiveHoldCol = toExactLong(totals.get("active_hold_col"));
 
         List<Map<String, Object>> accountRows = jdbcTemplate.queryForList(
                 """
@@ -365,8 +373,8 @@ public class LedgerService {
         long ledgerSurveyFreeNet = 0L;
         for (Map<String, Object> row : accountRows) {
             String account = (String) row.get("account_code");
-            long net = ((Number) row.get("net_vnd")).longValue();
-            long walletNet = ((Number) row.get("wallet_net_vnd")).longValue();
+            long net = toExactLong(row.get("net_vnd"));
+            long walletNet = toExactLong(row.get("wallet_net_vnd"));
             accountNetBalances.put(account, net);
             if (ACCOUNT_CREATOR_AVAILABLE.equals(account) || ACCOUNT_STUDENT_AVAILABLE.equals(account)) {
                 ledgerWalletAvailNet = Math.addExact(ledgerWalletAvailNet, walletNet);
@@ -525,6 +533,14 @@ public class LedgerService {
         return loadJournalById(journalId);
     }
 
+    private static long toExactLong(Object value) {
+        if (value == null) return 0L;
+        if (value instanceof BigDecimal bd) return bd.longValueExact();
+        if (value instanceof Long l) return l;
+        if (value instanceof Integer i) return i.longValue();
+        return BigDecimal.valueOf(((Number) value).longValue()).longValueExact();
+    }
+
     @Transactional
     public LedgerJournalResponse holdBudget(
             long userId,
@@ -533,10 +549,10 @@ public class LedgerService {
             String surveyTitle,
             String idempotencyKey
     ) {
+        assertSimulatedBookOnly(releaseMode);
         if (amountVnd <= 0L) {
             throw new BusinessException("Số tiền tạm giữ phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
         }
-        assertSimulatedBookOnly(BOOK_SIMULATED);
         String normalizedKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : requireIdempotencyKey(idempotencyKey);
         String fingerprint = normalizedKey == null
                 ? null
@@ -1944,10 +1960,10 @@ public class LedgerService {
 
     @Transactional
     public LedgerJournalResponse rewardStudent(long studentId, long rewardAmountVnd, Long surveyId, String surveyTitle) {
+        assertSimulatedBookOnly(releaseMode);
         if (rewardAmountVnd <= 0L) {
             throw new BusinessException("Số tiền thưởng phải lớn hơn 0.", HttpStatus.BAD_REQUEST, "INVALID_AMOUNT");
         }
-        assertSimulatedBookOnly(BOOK_SIMULATED);
 
         ensureWalletRowExists(studentId);
         WalletRow wallet = lockWalletByUserId(studentId);

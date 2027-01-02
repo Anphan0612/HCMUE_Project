@@ -75,14 +75,18 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
   const reasonInputId = useId();
   const reasonErrorId = useId();
   const reqSeqRef = useRef(0);
+  const mutationEpochRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const onApiErrorRef = useRef(onApiError);
+  onApiErrorRef.current = onApiError;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
+      mutationEpochRef.current += 1;
     };
   }, []);
   onApiErrorRef.current = onApiError;
@@ -114,13 +118,14 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       const maxPage = res.totalPages > 0 ? res.totalPages - 1 : 0;
       if (page > maxPage) {
         setPage(maxPage);
+        return;
       }
       setPaged(res);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       onApiErrorRef.current(err, 'Không thể tải hàng chờ kiểm duyệt phản hồi.');
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
   }, [statusFilter, appliedSearch, page]);
 
@@ -146,7 +151,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
 
   const handleApprove = async (item: SurveySubmissionReviewItem) => {
     if (busyRef.current) return;
-    const seq = reqSeqRef.current;
+    const epoch = mutationEpochRef.current;
     const slot = `adm-apr-${item.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-apr');
     busyRef.current = true;
@@ -155,23 +160,29 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
     onStatus(null);
     try {
       const res = await approveAdminSubmission(item.submissionId, { idempotencyKey });
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       clearKey(slot);
       onStatus(res.message);
-      await loadQueue();
+      try {
+        await loadQueue();
+      } catch {
+        if (mountedRef.current && epoch === mutationEpochRef.current) {
+          onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
+        }
+      }
     } catch (err) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(slot);
-        onApiError(err, 'Phiên quản trị đã hết hạn.');
+        onApiErrorRef.current(err, 'Phiên quản trị đã hết hạn.');
         return;
       }
       if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
         clearKey(slot);
       }
-      onApiError(err, 'Không thể duyệt phản hồi kiểm duyệt thủ công.');
+      onApiErrorRef.current(err, 'Không thể duyệt phản hồi kiểm duyệt thủ công.');
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
+      if (mountedRef.current && epoch === mutationEpochRef.current) {
         busyRef.current = false;
         setBusyId(null);
       }
@@ -187,7 +198,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       setReasonError('Lý do từ chối phải từ 10 đến 500 ký tự.');
       return;
     }
-    const seq = reqSeqRef.current;
+    const epoch = mutationEpochRef.current;
     const slot = `adm-rej-${rejectTarget.submissionId}`;
     const idempotencyKey = getKey(slot, 'adm-rej');
     busyRef.current = true;
@@ -201,17 +212,23 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
         reason: trimmed,
         idempotencyKey,
       });
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       clearKey(slot);
       setRejectTarget(null);
       setReasonText('');
       onStatus(res.message);
-      await loadQueue();
+      try {
+        await loadQueue();
+      } catch {
+        if (mountedRef.current && epoch === mutationEpochRef.current) {
+          onStatus(`${res.message} (Vui lòng làm mới hàng chờ.)`);
+        }
+      }
     } catch (err) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || epoch !== mutationEpochRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         clearKey(slot);
-        onApiError(err, 'Phiên quản trị đã hết hạn.');
+        onApiErrorRef.current(err, 'Phiên quản trị đã hết hạn.');
         return;
       }
       if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
@@ -219,7 +236,7 @@ export const AdminManualSubmissionsTab: React.FC<AdminManualSubmissionsTabProps>
       }
       setReasonError(err instanceof Error ? err.message : 'Không thể từ chối phản hồi.');
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
+      if (mountedRef.current && epoch === mutationEpochRef.current) {
         busyRef.current = false;
         setBusyId(null);
       }
