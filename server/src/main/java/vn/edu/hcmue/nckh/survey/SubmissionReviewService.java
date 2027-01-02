@@ -3,9 +3,11 @@ package vn.edu.hcmue.nckh.survey;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hcmue.nckh.admin.AuditLogService;
 import vn.edu.hcmue.nckh.admin.dto.PagedResponse;
@@ -21,6 +23,7 @@ import vn.edu.hcmue.nckh.survey.dto.SurveySubmissionReviewItem;
 import vn.edu.hcmue.nckh.survey.dto.SurveySubmissionsPageResponse;
 import vn.edu.hcmue.nckh.user.User;
 import vn.edu.hcmue.nckh.wallet.WalletService;
+import vn.edu.hcmue.nckh.wallet.dto.WalletPendingBreakdown;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -384,7 +387,7 @@ public class SubmissionReviewService {
         return executeReject(survey, sub, admin.getId(), "ADMIN", reasonCode, reason, idempotencyKey, fingerprint, "SUBMISSION_MANUAL_REJECTED", clientIp);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public StudentSubmissionHistoryResponse listMySubmissions(
             long studentId,
             String statusFilter,
@@ -406,6 +409,7 @@ public class SubmissionReviewService {
         if (walletBalances == null) {
             walletBalances = new long[] { 0L, 0L, 0L };
         }
+        WalletPendingBreakdown pendingBreakdown = walletService.computeWalletPendingBreakdown(studentId);
 
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" WHERE sub.student_id = ?");
@@ -465,6 +469,9 @@ public class SubmissionReviewService {
                 walletBalances[0],
                 walletBalances[1],
                 walletBalances[2],
+                pendingBreakdown.studentPendingRewardVnd(),
+                pendingBreakdown.studentWithdrawingVnd(),
+                pendingBreakdown.creatorSurveyEscrowVnd(),
                 releaseMode,
                 new PagedResponse<>(items, safePage, safeSize, totalElements, totalPages)
         );
@@ -492,23 +499,28 @@ public class SubmissionReviewService {
         assertIdempotencyKeyNotUsedOnAnotherSubmission(actorUserId, idempotencyKey, sub.id());
 
         Instant serverNow = policy.getDbNowMicros();
-        int updatedRows = jdbcTemplate.update(
-                "UPDATE submissions"
-                        + " SET status = ?, reviewed_at = ?, reviewed_by = ?, reviewer_role = ?,"
-                        + " review_note = ?, review_idempotency_key = ?, review_request_fingerprint = ?,"
-                        + " auto_approve_due_at = NULL"
-                        + " WHERE id = ? AND survey_id = ? AND status = ?",
-                STATUS_APPROVED,
-                Timestamp.from(serverNow),
-                actorUserId,
-                reviewerRole,
-                reviewNote,
-                idempotencyKey,
-                fingerprint,
-                sub.id(),
-                survey.getId(),
-                sub.status()
-        );
+        int updatedRows;
+        try {
+            updatedRows = jdbcTemplate.update(
+                    "UPDATE submissions"
+                            + " SET status = ?, reviewed_at = ?, reviewed_by = ?, reviewer_role = ?,"
+                            + " review_note = ?, review_idempotency_key = ?, review_request_fingerprint = ?,"
+                            + " auto_approve_due_at = NULL"
+                            + " WHERE id = ? AND survey_id = ? AND status = ?",
+                    STATUS_APPROVED,
+                    Timestamp.from(serverNow),
+                    actorUserId,
+                    reviewerRole,
+                    reviewNote,
+                    idempotencyKey,
+                    fingerprint,
+                    sub.id(),
+                    survey.getId(),
+                    sub.status()
+            );
+        } catch (DataIntegrityViolationException ex) {
+            throw translateReviewConstraintViolation(ex);
+        }
         if (updatedRows != 1) {
             throw new BusinessException("Phản hồi này đã được xử lý trước đó.", HttpStatus.CONFLICT, "SUBMISSION_ALREADY_REVIEWED");
         }
@@ -520,19 +532,25 @@ public class SubmissionReviewService {
         );
 
         boolean hasMoreInFlight = hasAnyInFlightObligation(survey.getId());
-        long journalId = walletService.approvePendingSubmission(
-                survey.getCreatorId(),
-                sub.studentId(),
-                survey.getId(),
-                survey.getApprovalHoldId(),
-                sub.reservedPriceVnd(),
-                sub.reservedRewardVnd(),
-                sub.reservedFeeVnd(),
-                actorUserId,
-                sub.attemptRef() == null ? ("SUB-" + sub.id()) : sub.attemptRef(),
-                survey.getTitle(),
-                hasMoreInFlight
-        );
+        long journalId;
+        try {
+            journalId = walletService.approvePendingSubmission(
+                    survey.getCreatorId(),
+                    sub.studentId(),
+                    survey.getId(),
+                    survey.getApprovalHoldId(),
+                    sub.reservedPriceVnd(),
+                    sub.reservedRewardVnd(),
+                    sub.reservedFeeVnd(),
+                    actorUserId,
+                    sub.attemptRef() == null ? ("SUB-" + sub.id()) : sub.attemptRef(),
+                    survey.getTitle(),
+                    hasMoreInFlight,
+                    sub.id()
+            );
+        } catch (DataIntegrityViolationException ex) {
+            throw translateReviewConstraintViolation(ex);
+        }
 
         jdbcTemplate.update(
                 "UPDATE submissions SET decision_journal_id = ? WHERE id = ?",
@@ -585,43 +603,54 @@ public class SubmissionReviewService {
         Instant noticeAt = policy.getDbNowMicros();
         Instant appealDeadline = computeAppealDeadlineVn(noticeAt, APPEAL_WINDOW_BUSINESS_DAYS);
 
-        int updatedRows = jdbcTemplate.update(
-                "UPDATE submissions"
-                        + " SET status = ?, reviewed_at = ?, reviewed_by = ?, reviewer_role = ?,"
-                        + " rejection_reason_code = ?, rejection_reason = ?,"
-                        + " review_idempotency_key = ?, review_request_fingerprint = ?,"
-                        + " rejection_notice_at = ?, appeal_deadline_at = ?, auto_approve_due_at = NULL"
-                        + " WHERE id = ? AND survey_id = ? AND status = ?",
-                STATUS_REJECTED,
-                Timestamp.from(noticeAt),
-                actorUserId,
-                reviewerRole,
-                reasonCode,
-                reason,
-                idempotencyKey,
-                fingerprint,
-                Timestamp.from(noticeAt),
-                Timestamp.from(appealDeadline),
-                sub.id(),
-                survey.getId(),
-                sub.status()
-        );
+        int updatedRows;
+        try {
+            updatedRows = jdbcTemplate.update(
+                    "UPDATE submissions"
+                            + " SET status = ?, reviewed_at = ?, reviewed_by = ?, reviewer_role = ?,"
+                            + " rejection_reason_code = ?, rejection_reason = ?,"
+                            + " review_idempotency_key = ?, review_request_fingerprint = ?,"
+                            + " rejection_notice_at = ?, appeal_deadline_at = ?, auto_approve_due_at = NULL"
+                            + " WHERE id = ? AND survey_id = ? AND status = ?",
+                    STATUS_REJECTED,
+                    Timestamp.from(noticeAt),
+                    actorUserId,
+                    reviewerRole,
+                    reasonCode,
+                    reason,
+                    idempotencyKey,
+                    fingerprint,
+                    Timestamp.from(noticeAt),
+                    Timestamp.from(appealDeadline),
+                    sub.id(),
+                    survey.getId(),
+                    sub.status()
+            );
+        } catch (DataIntegrityViolationException ex) {
+            throw translateReviewConstraintViolation(ex);
+        }
         if (updatedRows != 1) {
             throw new BusinessException("Phản hồi này đã được xử lý trước đó.", HttpStatus.CONFLICT, "SUBMISSION_ALREADY_REVIEWED");
         }
 
-        long journalId = walletService.rejectPendingSubmission(
-                survey.getCreatorId(),
-                sub.studentId(),
-                survey.getId(),
-                survey.getApprovalHoldId(),
-                sub.reservedPriceVnd(),
-                sub.reservedRewardVnd(),
-                sub.reservedFeeVnd(),
-                actorUserId,
-                sub.attemptRef() == null ? ("SUB-" + sub.id()) : sub.attemptRef(),
-                survey.getTitle()
-        );
+        long journalId;
+        try {
+            journalId = walletService.rejectPendingSubmission(
+                    survey.getCreatorId(),
+                    sub.studentId(),
+                    survey.getId(),
+                    survey.getApprovalHoldId(),
+                    sub.reservedPriceVnd(),
+                    sub.reservedRewardVnd(),
+                    sub.reservedFeeVnd(),
+                    actorUserId,
+                    sub.attemptRef() == null ? ("SUB-" + sub.id()) : sub.attemptRef(),
+                    survey.getTitle(),
+                    sub.id()
+            );
+        } catch (DataIntegrityViolationException ex) {
+            throw translateReviewConstraintViolation(ex);
+        }
 
         jdbcTemplate.update(
                 "UPDATE submissions SET decision_journal_id = ? WHERE id = ?",
@@ -682,6 +711,30 @@ public class SubmissionReviewService {
             return null; // Caller throws MANUAL_REVIEW_ADMIN_ONLY with clear message
         }
         return null;
+    }
+
+    private static RuntimeException translateReviewConstraintViolation(DataIntegrityViolationException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        if (cause instanceof SQLException sqlEx && "23505".equals(sqlEx.getSQLState())) {
+            String message = sqlEx.getMessage();
+            if (message != null) {
+                if (message.contains("unique constraint \"uk_submissions_review_actor_idem\"")) {
+                    return new BusinessException(
+                            "Mã chống lặp (idempotencyKey) đã được dùng cho một phản hồi khác.",
+                            HttpStatus.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT"
+                    );
+                }
+                if (message.contains("unique constraint \"uk_ledger_journals_submission_final_decision\"")) {
+                    return new BusinessException(
+                            "Phản hồi này đã được quyết toán trước đó.",
+                            HttpStatus.CONFLICT,
+                            "SUBMISSION_ALREADY_REVIEWED"
+                    );
+                }
+            }
+        }
+        return ex;
     }
 
     private void assertIdempotencyKeyNotUsedOnAnotherSubmission(long actorUserId, String idempotencyKey, long currentSubmissionId) {

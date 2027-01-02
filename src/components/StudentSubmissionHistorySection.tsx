@@ -60,8 +60,17 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
 }) => {
   const tableCaptionId = useId();
   const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const onSessionExpiredRef = useRef(onSessionExpired);
   onSessionExpiredRef.current = onSessionExpired;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+    };
+  }, []);
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(0);
@@ -75,17 +84,17 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
     setError(null);
     try {
       const result = await fetchMySubmissions({ status: statusFilter, page, size: 15 });
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setData(result);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
         onSessionExpiredRef.current();
         return;
       }
       setError(err instanceof Error ? err.message : 'Không thể tải lịch sử phản hồi.');
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
   }, [statusFilter, page]);
 
@@ -116,11 +125,23 @@ export const StudentSubmissionHistorySection: React.FC<StudentSubmissionHistoryS
             <div className="text-[11px] text-emerald-800 mt-1">Đã duyệt, đủ điều kiện rút (tối thiểu 30.000đ)</div>
           </div>
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-            <div className="text-amber-900 font-medium">Đang chờ duyệt / Đang giữ rút</div>
+            <div className="text-amber-900 font-medium">Thưởng đang chờ duyệt</div>
             <div className="text-xl font-bold text-amber-950 tabular-nums mt-1">
-              {data ? formatVnd(data.walletPendingVnd) : '—'}
+              {data ? formatVnd(data.studentPendingRewardVnd ?? data.walletPendingVnd) : '—'}
             </div>
-            <div className="text-[11px] text-amber-800 mt-1">Bao gồm thưởng chờ duyệt và khoản tạm giữ chờ rút (không được rút lại)</div>
+            <div className="text-[11px] text-amber-800 mt-1">
+              Chưa được rút cho đến khi phản hồi được duyệt.
+            </div>
+            {data && ((data.studentWithdrawingVnd ?? 0) > 0 || (data.creatorSurveyEscrowVnd ?? 0) > 0) && (
+              <div className="text-[11px] text-amber-900/90 mt-1.5 pt-1.5 border-t border-amber-200/80 tabular-nums space-y-0.5">
+                {(data.studentWithdrawingVnd ?? 0) > 0 && (
+                  <div>Đang giữ rút: {formatVnd(data.studentWithdrawingVnd ?? 0)}</div>
+                )}
+                {(data.creatorSurveyEscrowVnd ?? 0) > 0 && (
+                  <div>Tạm giữ ngân sách khảo sát (vai trò người đăng): {formatVnd(data.creatorSurveyEscrowVnd ?? 0)}</div>
+                )}
+              </div>
+            )}
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="text-slate-700 font-medium">Tổng thưởng đã nhận</div>

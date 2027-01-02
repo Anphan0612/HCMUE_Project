@@ -246,13 +246,16 @@ export interface PricingQuoteData {
 }
 
 export interface WalletSummaryData {
-  walletId: number;
+  walletId: number | null;
   userId: number;
   bookCode: string;
   releaseMode: string;
   availableBalance: number;
   pendingBalance: number;
   totalEarned: number;
+  studentPendingRewardVnd?: number;
+  studentWithdrawingVnd?: number;
+  creatorSurveyEscrowVnd?: number;
 }
 
 export interface SurveyDraftPayload {
@@ -723,6 +726,9 @@ export interface StudentSubmissionHistoryData {
   walletAvailableVnd: number;
   walletPendingVnd: number;
   walletTotalEarnedVnd: number;
+  studentPendingRewardVnd?: number;
+  studentWithdrawingVnd?: number;
+  creatorSurveyEscrowVnd?: number;
   releaseMode: string;
   page: PagedResult<StudentSubmissionHistoryItem>;
 }

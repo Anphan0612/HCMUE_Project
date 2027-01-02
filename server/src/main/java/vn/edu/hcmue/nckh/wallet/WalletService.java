@@ -2,6 +2,7 @@ package vn.edu.hcmue.nckh.wallet;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import vn.edu.hcmue.nckh.wallet.dto.WalletPendingBreakdown;
 import vn.edu.hcmue.nckh.wallet.dto.WalletSummaryResponse;
 
 /**
@@ -18,7 +19,6 @@ public class WalletService {
         this.ledgerService = ledgerService;
     }
 
-    @Transactional
     public WalletSummaryResponse getWalletSummary(Long userId) {
         return ledgerService.getWalletSummary(userId);
     }
@@ -183,6 +183,10 @@ public class WalletService {
         );
     }
 
+    public WalletPendingBreakdown computeWalletPendingBreakdown(Long userId) {
+        return ledgerService.computeWalletPendingBreakdown(userId);
+    }
+
     @Transactional
     public long approvePendingSubmission(
             long creatorId,
@@ -197,6 +201,37 @@ public class WalletService {
             String surveyTitle,
             boolean hasMoreInFlightObligations
     ) {
+        return approvePendingSubmission(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                surveyTitle,
+                hasMoreInFlightObligations,
+                null
+        );
+    }
+
+    @Transactional
+    public long approvePendingSubmission(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String surveyTitle,
+            boolean hasMoreInFlightObligations,
+            Long submissionId
+    ) {
         return ledgerService.approvePendingSubmission(
                 creatorId,
                 studentId,
@@ -208,7 +243,8 @@ public class WalletService {
                 actorUserId,
                 attemptRef,
                 surveyTitle,
-                hasMoreInFlightObligations
+                hasMoreInFlightObligations,
+                submissionId
         );
     }
 
@@ -225,6 +261,35 @@ public class WalletService {
             String attemptRef,
             String surveyTitle
     ) {
+        return rejectPendingSubmission(
+                creatorId,
+                studentId,
+                surveyId,
+                holdId,
+                pricePerResponseVnd,
+                rewardPerResponseVnd,
+                platformFeePerResponseVnd,
+                actorUserId,
+                attemptRef,
+                surveyTitle,
+                null
+        );
+    }
+
+    @Transactional
+    public long rejectPendingSubmission(
+            long creatorId,
+            long studentId,
+            long surveyId,
+            long holdId,
+            long pricePerResponseVnd,
+            long rewardPerResponseVnd,
+            long platformFeePerResponseVnd,
+            long actorUserId,
+            String attemptRef,
+            String surveyTitle,
+            Long submissionId
+    ) {
         return ledgerService.rejectPendingSubmission(
                 creatorId,
                 studentId,
@@ -235,7 +300,8 @@ public class WalletService {
                 platformFeePerResponseVnd,
                 actorUserId,
                 attemptRef,
-                surveyTitle
+                surveyTitle,
+                submissionId
         );
     }
 

@@ -342,6 +342,38 @@ export async function grantAdminTestCredit(
   return { data: envelope.data as LedgerJournalItem, message: envelope.message };
 }
 
+export interface LedgerReconciliationData {
+  bookCode: string;
+  releaseMode: string;
+  journalCount: number;
+  entryCount: number;
+  totalDebitVnd: number;
+  totalCreditVnd: number;
+  balanced: boolean;
+  unbalancedJournalCount: number;
+  accountNetBalancesVnd: Record<string, number>;
+  totalWalletAvailableColumnVnd: number;
+  ledgerWalletAvailableNetVnd: number;
+  walletAvailableMatches: boolean;
+  totalWalletPendingColumnVnd: number;
+  ledgerWalletPendingNetVnd: number;
+  walletPendingMatches: boolean;
+  totalActiveHoldRemainingColumnVnd: number;
+  ledgerSurveyFreeNetVnd: number;
+  holdRemainingMatches: boolean;
+  allInvariantsMatch: boolean;
+  checkedAt: string;
+}
+
+export async function fetchAdminLedgerReconciliation(): Promise<LedgerReconciliationData> {
+  const response = await fetch('/api/admin/ledger/reconciliation', {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<LedgerReconciliationData>(response);
+  return envelope.data as LedgerReconciliationData;
+}
+
 export async function fetchAdminLedgerJournals(params: {
   page?: number;
   size?: number;

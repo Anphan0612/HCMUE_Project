@@ -7,10 +7,12 @@ import {
   AdminUserSummary,
   AuditLogEntry,
   LedgerJournalItem,
+  LedgerReconciliationData,
   PricingConfigData,
   approveAdminSurvey,
   fetchAdminAuditLogs,
   fetchAdminLedgerJournals,
+  fetchAdminLedgerReconciliation,
   fetchAdminPricing,
   fetchAdminPricingHistory,
   fetchAdminSurveys,
@@ -108,6 +110,9 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
   const [rejectReasonBySurvey, setRejectReasonBySurvey] = useState<Record<number, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [ledgerJournals, setLedgerJournals] = useState<LedgerJournalItem[]>([]);
+  const [ledgerReconciliation, setLedgerReconciliation] = useState<LedgerReconciliationData | null>(null);
+  const [reconError, setReconError] = useState<string | null>(null);
+  const [reconStale, setReconStale] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(0);
   const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
   const [creditTargetUserId, setCreditTargetUserId] = useState('');
@@ -143,6 +148,10 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     setStatusMessage(null);
     setPricingReason('');
     setCreditReason('');
+    setLedgerJournals([]);
+    setLedgerReconciliation(null);
+    setReconError(null);
+    setReconStale(false);
     setReverseReasonByJournal({});
     setReverseKeyByJournal({});
     setApproveNoteBySurvey({});
@@ -279,25 +288,56 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
     }
   }, [handleApiError]);
 
+  const applyReconciliationOutcome = useCallback(
+    (reconResult: PromiseSettledResult<LedgerReconciliationData>) => {
+      if (reconResult.status === 'fulfilled') {
+        setLedgerReconciliation(reconResult.value);
+        setReconError(null);
+        setReconStale(false);
+        return;
+      }
+      const err = reconResult.reason;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        handleApiError(err, 'Phiên làm việc đã hết hạn.');
+        return;
+      }
+      setReconStale(true);
+      setReconError(err instanceof Error ? err.message : 'Không thể tải dữ liệu đối soát sổ cái.');
+    },
+    [handleApiError]
+  );
+
   const loadLedgerJournals = useCallback(async (page = 0) => {
     const seq = ++ledgerReqSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const result = await fetchAdminLedgerJournals({ page, size: 10 });
+      const [journalsRes, reconRes] = await Promise.allSettled([
+        fetchAdminLedgerJournals({ page, size: 10 }),
+        fetchAdminLedgerReconciliation(),
+      ]);
       if (seq !== ledgerReqSeqRef.current) return;
-      setLedgerJournals(result.items);
-      setLedgerPage(result.page);
-      setLedgerTotalPages(Math.max(1, result.totalPages));
-    } catch (err) {
-      if (seq !== ledgerReqSeqRef.current) return;
-      handleApiError(err, 'Không thể tải nhật ký sổ cái bất biến.');
+      if (journalsRes.status === 'fulfilled') {
+        setLedgerJournals(journalsRes.value.items);
+        setLedgerPage(journalsRes.value.page);
+        setLedgerTotalPages(Math.max(1, journalsRes.value.totalPages));
+      } else {
+        if (
+          journalsRes.reason instanceof AuthApiError &&
+          (journalsRes.reason.status === 401 || journalsRes.reason.errorCode === 'MFA_REQUIRED')
+        ) {
+          handleApiError(journalsRes.reason, 'Phiên quản trị đã hết hạn.');
+          return;
+        }
+        handleApiError(journalsRes.reason, 'Không thể tải nhật ký sổ cái bất biến.');
+      }
+      applyReconciliationOutcome(reconRes);
     } finally {
       if (seq === ledgerReqSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [handleApiError]);
+  }, [applyReconciliationOutcome, handleApiError]);
 
   const loadModerationSurveys = useCallback(
     async (page = 0, status = 'PENDING_APPROVAL', query = '') => {
@@ -497,20 +537,25 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
       setCreditReason('');
       setCreditIdempotencyKey(generateIdempotencyKey('sim-credit'));
       setStatusMessage(`${result.message} Mã tham chiếu: ${result.data.referenceCode}.`);
-      try {
-        const refreshed = await fetchAdminLedgerJournals({ page: 0, size: 10 });
-        if (seq !== ledgerReqSeqRef.current) return;
-        setLedgerJournals(refreshed.items);
-        setLedgerPage(refreshed.page);
-        setLedgerTotalPages(Math.max(1, refreshed.totalPages));
-      } catch (refreshErr) {
-        if (seq !== ledgerReqSeqRef.current) return;
-        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
-          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
-        } else {
-          setStatusMessage(`Đã cấp số dư (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
-        }
+      const [journalsRes, reconRes] = await Promise.allSettled([
+        fetchAdminLedgerJournals({ page: 0, size: 10 }),
+        fetchAdminLedgerReconciliation(),
+      ]);
+      if (seq !== ledgerReqSeqRef.current) return;
+      if (journalsRes.status === 'fulfilled') {
+        setLedgerJournals(journalsRes.value.items);
+        setLedgerPage(journalsRes.value.page);
+        setLedgerTotalPages(Math.max(1, journalsRes.value.totalPages));
+      } else if (
+        journalsRes.reason instanceof AuthApiError
+        && (journalsRes.reason.status === 401 || journalsRes.reason.errorCode === 'MFA_REQUIRED')
+      ) {
+        handleApiError(journalsRes.reason, 'Phiên làm việc đã hết hạn.');
+        return;
+      } else {
+        setStatusMessage(`Đã cấp số dư (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
       }
+      applyReconciliationOutcome(reconRes);
     } catch (err) {
       if (seq !== ledgerReqSeqRef.current) return;
       handleApiError(err, 'Không thể cấp số dư thử nghiệm.');
@@ -551,20 +596,25 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         return next;
       });
       setStatusMessage(`${result.message} Mã bút toán bù: ${result.data.referenceCode}.`);
-      try {
-        const refreshed = await fetchAdminLedgerJournals({ page: ledgerPage, size: 10 });
-        if (seq !== ledgerReqSeqRef.current) return;
-        setLedgerJournals(refreshed.items);
-        setLedgerPage(refreshed.page);
-        setLedgerTotalPages(Math.max(1, refreshed.totalPages));
-      } catch (refreshErr) {
-        if (seq !== ledgerReqSeqRef.current) return;
-        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
-          handleApiError(refreshErr, 'Phiên làm việc đã hết hạn.');
-        } else {
-          setStatusMessage(`Đã tạo bút toán bù (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
-        }
+      const [journalsRes, reconRes] = await Promise.allSettled([
+        fetchAdminLedgerJournals({ page: ledgerPage, size: 10 }),
+        fetchAdminLedgerReconciliation(),
+      ]);
+      if (seq !== ledgerReqSeqRef.current) return;
+      if (journalsRes.status === 'fulfilled') {
+        setLedgerJournals(journalsRes.value.items);
+        setLedgerPage(journalsRes.value.page);
+        setLedgerTotalPages(Math.max(1, journalsRes.value.totalPages));
+      } else if (
+        journalsRes.reason instanceof AuthApiError
+        && (journalsRes.reason.status === 401 || journalsRes.reason.errorCode === 'MFA_REQUIRED')
+      ) {
+        handleApiError(journalsRes.reason, 'Phiên làm việc đã hết hạn.');
+        return;
+      } else {
+        setStatusMessage(`Đã tạo bút toán bù (${result.data.referenceCode}) nhưng chưa tải lại được bảng sổ cái.`);
       }
+      applyReconciliationOutcome(reconRes);
     } catch (err) {
       if (seq !== ledgerReqSeqRef.current) return;
       handleApiError(err, 'Không thể tạo bút toán bù.');
@@ -1156,6 +1206,99 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
                 Mọi bút toán trong sổ cái đều bất biến (chặn UPDATE/DELETE ở PostgreSQL). Điều chỉnh sai sót chỉ thực hiện bằng bút toán bù đảo chiều (COMPENSATING_REVERSAL) và có ghi nhận audit log.
               </p>
             </div>
+
+            {reconError && (
+              <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-center justify-between gap-2">
+                <span>Lỗi tải đối soát: {reconError}{ledgerReconciliation ? ' (đang hiển thị dữ liệu cũ)' : ''}</span>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void loadLedgerJournals(ledgerPage)}
+                  className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Thử lại
+                </button>
+              </div>
+            )}
+
+            {ledgerReconciliation && (
+              <div
+                role={ledgerReconciliation.allInvariantsMatch && !reconStale ? 'status' : 'alert'}
+                className={`rounded-lg border p-3.5 text-xs space-y-2 ${
+                  ledgerReconciliation.allInvariantsMatch && !reconStale
+                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                    : reconStale
+                      ? 'border-amber-300 bg-amber-50/70 text-amber-950'
+                      : 'border-rose-300 bg-rose-50 text-rose-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold flex items-center gap-1.5">
+                    {reconStale ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-700" aria-hidden="true" />
+                    ) : ledgerReconciliation.allInvariantsMatch ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-700" aria-hidden="true" />
+                    )}
+                    <span>
+                      Đối soát sổ cái ({ledgerReconciliation.bookCode}):{' '}
+                      {reconStale
+                        ? 'DỮ LIỆU CŨ — CẦN LÀM MỚI'
+                        : ledgerReconciliation.allInvariantsMatch
+                          ? 'KHỚP TOÀN VẸN'
+                          : 'PHÁT HIỆN LỆCH'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void loadLedgerJournals(ledgerPage)}
+                    className="rounded border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-semibold hover:bg-white disabled:opacity-50"
+                  >
+                    Làm mới đối soát
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Tổng DEBIT / CREDIT</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalDebitVnd)} / {formatVnd(ledgerReconciliation.totalCreditVnd)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Bút toán lệch / rỗng</div>
+                    <div className="font-semibold">{ledgerReconciliation.unbalancedJournalCount}</div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Ví khả dụng / Sổ cái</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalWalletAvailableColumnVnd)} / {formatVnd(ledgerReconciliation.ledgerWalletAvailableNetVnd)}{' '}
+                      <span aria-hidden="true">{ledgerReconciliation.walletAvailableMatches ? '✓' : '✗'}</span>
+                      <span className="sr-only">{ledgerReconciliation.walletAvailableMatches ? 'Khớp' : 'Lệch'}</span>
+                    </div>
+                  </div>
+                  <div className="rounded bg-white/75 border border-black/5 px-2.5 py-1.5">
+                    <div className="text-[10px] opacity-80">Ví tạm giữ / Sổ cái</div>
+                    <div className="font-semibold">
+                      {formatVnd(ledgerReconciliation.totalWalletPendingColumnVnd)} / {formatVnd(ledgerReconciliation.ledgerWalletPendingNetVnd)}{' '}
+                      <span aria-hidden="true">{ledgerReconciliation.walletPendingMatches ? '✓' : '✗'}</span>
+                      <span className="sr-only">{ledgerReconciliation.walletPendingMatches ? 'Khớp' : 'Lệch'}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] tabular-nums opacity-90">
+                  <span>
+                    Hold ACTIVE / survey_free: {formatVnd(ledgerReconciliation.totalActiveHoldRemainingColumnVnd)} / {formatVnd(ledgerReconciliation.ledgerSurveyFreeNetVnd)}{' '}
+                    (<span aria-hidden="true">{ledgerReconciliation.holdRemainingMatches ? '✓' : '✗'}</span>
+                    <span className="sr-only">{ledgerReconciliation.holdRemainingMatches ? 'Khớp' : 'Lệch'}</span>)
+                  </span>
+                  <span>Chờ duyệt SV: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.student_pending ?? 0)}</span>
+                  <span>Dự phòng khiếu nại: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.rejection_reserve ?? 0)}</span>
+                  <span>Doanh thu nền tảng: {formatVnd(ledgerReconciliation.accountNetBalancesVnd.platform_revenue ?? 0)}</span>
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleGrantTestCredit} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
               <h3 className="font-bold text-slate-900">Cấp số dư thử nghiệm (chỉ chế độ SIMULATED)</h3>
