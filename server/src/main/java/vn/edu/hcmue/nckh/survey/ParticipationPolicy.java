@@ -140,6 +140,20 @@ public class ParticipationPolicy {
         return count == null ? 0 : count;
     }
 
+    /**
+     * Occupied slots beyond surveys.current_responses: live ATT_STARTED attempts plus
+     * submissions not yet finalized as REJECTED_FINAL (PENDING, MANUAL_REVIEW, REJECTED, DISPUTED).
+     */
+    public int countInFlightSlotsForSurvey(long surveyId, Instant opNow) {
+        int activeAttempts = countLiveActiveAttemptsForSurvey(surveyId, opNow);
+        Integer inFlightSubmissions = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE survey_id = ? AND status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED')",
+                Integer.class,
+                surveyId
+        );
+        return activeAttempts + (inFlightSubmissions == null ? 0 : inFlightSubmissions);
+    }
+
     public SurveyAttemptResponse mapAttemptRow(
             ResultSet rs,
             Instant serverNow,

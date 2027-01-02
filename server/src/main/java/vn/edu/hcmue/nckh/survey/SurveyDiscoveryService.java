@@ -189,7 +189,8 @@ public class SurveyDiscoveryService {
                        s.duration_minutes,
                        s.target_responses,
                        s.current_responses,
-                       (SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?) AS active_attempts,
+                       ((SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?)
+                         + (SELECT COUNT(*) FROM submissions sub WHERE sub.survey_id = s.id AND sub.status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED'))) AS active_attempts,
                        s.reward_per_response,
                        s.pricing_tier,
                        s.status,
@@ -227,22 +228,39 @@ public class SurveyDiscoveryService {
                         "SURVEY_NOT_FOUND"
                 ));
 
+        Instant opNow = getDbNow();
         boolean isCreator = survey.getCreatorId() != null && survey.getCreatorId().equals(principal.getId());
         if (!"ACTIVE".equalsIgnoreCase(survey.getStatus()) && !isCreator && !verifiedAdmin) {
-            throw new BusinessException(
-                    "Bạn không có quyền xem khảo sát này.",
-                    HttpStatus.FORBIDDEN,
-                    "ACCESS_DENIED"
-            );
+            boolean allowPausedActiveAttempt = false;
+            if ("PAUSED".equalsIgnoreCase(survey.getStatus())) {
+                Integer callerActive = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND student_id = ? AND state = 'ATT_STARTED' AND expires_at > ?",
+                        Integer.class,
+                        surveyId,
+                        principal.getId(),
+                        Timestamp.from(opNow)
+                );
+                allowPausedActiveAttempt = callerActive != null && callerActive > 0;
+            }
+            if (!allowPausedActiveAttempt) {
+                throw new BusinessException(
+                        "Bạn không có quyền xem khảo sát này.",
+                        HttpStatus.FORBIDDEN,
+                        "ACCESS_DENIED"
+                );
+            }
         }
 
         User freshUser = loadFreshUser(principal.getId());
-        Instant opNow = getDbNow();
         Integer activeAttemptsObj = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND state = 'ATT_STARTED' AND expires_at > ?",
+                """
+                SELECT (SELECT COUNT(*) FROM attempts WHERE survey_id = ? AND state = 'ATT_STARTED' AND expires_at > ?)
+                     + (SELECT COUNT(*) FROM submissions WHERE survey_id = ? AND status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED'))
+                """,
                 Integer.class,
                 surveyId,
-                Timestamp.from(opNow)
+                Timestamp.from(opNow),
+                surveyId
         );
         int activeAttempts = activeAttemptsObj == null ? 0 : activeAttemptsObj;
         SurveyEligibilityResult eligibility = SurveyEligibilityEvaluator.evaluate(survey, freshUser, opNow, activeAttempts);
@@ -365,7 +383,11 @@ public class SurveyDiscoveryService {
         where.append(" AND s.creator_id <> ?");
         params.add(user.getId());
 
-        where.append(" AND (s.current_responses + (SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?)) < s.target_responses");
+        where.append("""
+                 AND (s.current_responses
+                      + (SELECT COUNT(*) FROM attempts a WHERE a.survey_id = s.id AND a.state = 'ATT_STARTED' AND a.expires_at > ?)
+                      + (SELECT COUNT(*) FROM submissions sub WHERE sub.survey_id = s.id AND sub.status IN ('PENDING', 'MANUAL_REVIEW', 'REJECTED', 'DISPUTED')))
+                     < s.target_responses""");
         params.add(Timestamp.from(opNow));
 
         where.append(" AND (s.deadline_at IS NULL OR s.deadline_at > ?)");

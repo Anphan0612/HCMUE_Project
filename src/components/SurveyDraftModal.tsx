@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AuthApiError } from '../services/auth/authApi';
 import { fetchMyGroups, type ResearchGroup } from '../services/user/profileApi';
+import { ExternalFormGuidanceCard } from './ExternalFormGuidanceCard';
 import {
   createSurveyDraft,
   fetchActivePricing,
@@ -862,8 +863,8 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                 <div>
                   <label htmlFor={fieldIds.secretCode} className="block font-medium text-slate-700 mb-1">
                     {draftRecord
-                      ? 'Mã xác nhận cuối form (6–100 ký tự A-Z, 0-9, -, _ — để trống để giữ nguyên mã hiện tại)'
-                      : 'Mã xác nhận cuối form (tùy chọn, 6–100 ký tự A-Z, 0-9, -, _ — để trống để tự sinh 12 ký tự Base32 CSPRNG)'}
+                      ? 'Mã xác nhận hoàn thành cuối form (KHÔNG phải mã OTP đăng nhập email — 6–100 ký tự A-Z, 0-9, -, _; để trống để giữ nguyên)'
+                      : 'Mã xác nhận hoàn thành cuối form (KHÔNG phải mã OTP đăng nhập email — tùy chọn, để trống để tự sinh 12 ký tự Base32)'}
                   </label>
                   <input
                     id={fieldIds.secretCode}
@@ -884,6 +885,7 @@ export const SurveyDraftModal: React.FC<SurveyDraftModalProps> = ({
                     <p id={`${fieldIds.secretCode}-err`} className="mt-1 text-rose-600">{errors.secretCompletionCode}</p>
                   )}
                 </div>
+                <ExternalFormGuidanceCard />
               </fieldset>
 
               {/* Live Pricing Quote Summary */}

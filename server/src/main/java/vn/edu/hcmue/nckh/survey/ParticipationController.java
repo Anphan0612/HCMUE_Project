@@ -10,8 +10,10 @@ import vn.edu.hcmue.nckh.auth.ClientIpResolver;
 import vn.edu.hcmue.nckh.auth.PrincipalAssertions;
 import vn.edu.hcmue.nckh.common.dto.ApiResponse;
 import vn.edu.hcmue.nckh.survey.dto.ActiveAttemptLookupResponse;
+import vn.edu.hcmue.nckh.survey.dto.AttemptSubmissionResponse;
 import vn.edu.hcmue.nckh.survey.dto.MyParticipationsResponse;
 import vn.edu.hcmue.nckh.survey.dto.StartAttemptRequest;
+import vn.edu.hcmue.nckh.survey.dto.SubmitAttemptRequest;
 import vn.edu.hcmue.nckh.survey.dto.SurveyAttemptResponse;
 import vn.edu.hcmue.nckh.user.User;
 
@@ -21,13 +23,16 @@ import vn.edu.hcmue.nckh.user.User;
 public class ParticipationController {
 
     private final ParticipationService participationService;
+    private final AttemptSubmissionService attemptSubmissionService;
     private final ClientIpResolver clientIpResolver;
 
     public ParticipationController(
             ParticipationService participationService,
+            AttemptSubmissionService attemptSubmissionService,
             ClientIpResolver clientIpResolver
     ) {
         this.participationService = participationService;
+        this.attemptSubmissionService = attemptSubmissionService;
         this.clientIpResolver = clientIpResolver;
     }
 
@@ -83,6 +88,29 @@ public class ParticipationController {
                 response,
                 "Đã hủy lượt làm và giải phóng suất về khảo sát."
         ));
+    }
+
+    @PostMapping("/surveys/{id}/attempts/{attemptId}/submit")
+    @Operation(summary = "Nộp mã xác nhận hoàn thành trên lượt làm ATT_STARTED và chuyển sang chờ duyệt (JP)")
+    public ResponseEntity<ApiResponse<AttemptSubmissionResponse>> submitAttempt(
+            @PathVariable Long id,
+            @PathVariable Long attemptId,
+            @RequestBody(required = false) SubmitAttemptRequest request,
+            @AuthenticationPrincipal User currentUser,
+            HttpServletRequest httpRequest
+    ) {
+        User principal = PrincipalAssertions.requireAuthenticated(currentUser);
+        AttemptSubmissionResponse response = attemptSubmissionService.submitAttempt(
+                id,
+                attemptId,
+                principal.getId(),
+                request,
+                clientIpResolver.resolve(httpRequest)
+        );
+        String msg = response.tooFastFlag()
+                ? "Đã ghi nhận bài làm. Do thời gian làm ngắn hơn 50% ước tính, phản hồi được chuyển kiểm duyệt thủ công."
+                : "Đã nộp mã xác nhận thành công. Phản hồi đang chờ người đăng duyệt (thưởng đang ở trạng thái chờ duyệt).";
+        return ResponseEntity.ok(ApiResponse.ok(response, msg));
     }
 
     @GetMapping("/participations/me")

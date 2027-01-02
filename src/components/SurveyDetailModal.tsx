@@ -10,6 +10,7 @@ import {
   EyeOff,
   Lock,
   Play,
+  Send,
   ShieldCheck,
   Users,
   X,
@@ -22,13 +23,16 @@ import {
   fetchSurveyDetail,
   isSafeHttpsUrl,
   startSurveyAttempt,
+  submitSurveyAttempt,
   type ActiveAttemptLookup,
+  type AttemptSubmissionResult,
   type BackendSurvey,
   type CreatorSurveyDashboardItem,
   type SurveyAttempt,
   type SurveyStatus,
 } from '../services/survey/surveyApi';
 import { formatVnd } from '../services/survey/surveyValidation';
+import { ExternalFormGuidanceCard } from './ExternalFormGuidanceCard';
 
 export type SurveyDetailModalMode = 'catalog' | 'creator';
 
@@ -64,6 +68,10 @@ const BLOCK_REASON_LABELS: Record<string, string> = {
   ALREADY_SUBMITTED: 'Bạn đã nộp phản hồi cho khảo sát này trước đó.',
   PARTICIPATION_CODE_LOCKED: 'Lượt tham gia khảo sát đã bị tạm khóa do nhập sai mã nhiều lần.',
   ACTIVE_ATTEMPT_ALREADY_EXISTS: 'Bạn đang có một lượt làm còn hiệu lực cho khảo sát này.',
+  INVALID_CODE_FORMAT: 'Mã xác nhận hoàn thành phải gồm 6–100 ký tự chữ, số, dấu - hoặc _. Lượt thử chưa bị trừ.',
+  INVALID_COMPLETION_CODE: 'Mã xác nhận hoàn thành không chính xác (không phải mã OTP đăng nhập email).',
+  IDEMPOTENCY_CONFLICT: 'Yêu cầu nộp trùng khóa nhưng khác mã xác nhận.',
+  ATTEMPT_EXPIRED: 'Lượt làm đã hết thời hạn giữ suất nên không thể nộp mã.',
 };
 
 function formatCountdown(seconds: number): string {
@@ -116,9 +124,15 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
   const [attemptError, setAttemptError] = useState<string | null>(null);
   const [attemptNotice, setAttemptNotice] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [completionCodeInput, setCompletionCodeInput] = useState('');
+  const [submitBusy, setSubmitBusy] = useState(false);
+  const [submissionResult, setSubmissionResult] = useState<AttemptSubmissionResult | null>(null);
   const [showSecretCode, setShowSecretCode] = useState(false);
+  const codeInputId = useId();
+  const codeHelpId = useId();
   const mountedRef = useRef(true);
   const pendingIdemKeyRef = useRef<string | null>(null);
+  const pendingSubmitIdemKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -141,6 +155,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     if (surveyId === null) {
       reqSeqRef.current += 1;
       pendingIdemKeyRef.current = null;
+      pendingSubmitIdemKeyRef.current = null;
       setLoading(false);
       setCatalogDetail(null);
       setCreatorDetail(null);
@@ -149,6 +164,9 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       setAttemptError(null);
       setAttemptNotice(null);
       setAttemptBusy(false);
+      setSubmitBusy(false);
+      setCompletionCodeInput('');
+      setSubmissionResult(null);
       setCopiedRef(false);
       setError(null);
       setShowSecretCode(false);
@@ -157,9 +175,13 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
 
     const seq = ++reqSeqRef.current;
     pendingIdemKeyRef.current = null;
+    pendingSubmitIdemKeyRef.current = null;
     setLoading(true);
     setError(null);
     setAttemptBusy(false);
+    setSubmitBusy(false);
+    setCompletionCodeInput('');
+    setSubmissionResult(null);
     setAttemptError(null);
     setAttemptNotice(null);
     setServerOffsetMs(0);
@@ -365,6 +387,76 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     }
   };
 
+  const handleSubmitAttempt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (surveyId === null || !activeAttempt || submitBusy || attemptBusy) return;
+    const trimmed = completionCodeInput.trim();
+    if (!/^[A-Za-z0-9_-]{6,100}$/.test(trimmed)) {
+      setAttemptError(BLOCK_REASON_LABELS.INVALID_CODE_FORMAT);
+      return;
+    }
+    const seq = reqSeqRef.current;
+    const targetSurveyId = surveyId;
+    const targetAttemptId = activeAttempt.attemptId;
+    if (!pendingSubmitIdemKeyRef.current) {
+      pendingSubmitIdemKeyRef.current = createIdempotencyKey();
+    }
+    const idemKey = pendingSubmitIdemKeyRef.current;
+    setSubmitBusy(true);
+    setAttemptError(null);
+    setAttemptNotice(null);
+    try {
+      const { submission, message } = await submitSurveyAttempt(
+        targetSurveyId,
+        targetAttemptId,
+        trimmed,
+        idemKey
+      );
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      pendingSubmitIdemKeyRef.current = null;
+      setSubmissionResult(submission);
+      setCompletionCodeInput('');
+      setAttemptNotice(message);
+      try {
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
+      } catch (refreshErr) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+          return;
+        }
+        setAttemptError(
+          refreshErr instanceof Error
+            ? `Đã nộp mã xác nhận nhưng chưa tải lại được trạng thái mới nhất: ${refreshErr.message}`
+            : 'Đã nộp mã xác nhận nhưng chưa tải lại được trạng thái mới nhất.'
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        onSessionExpiredRef.current();
+        return;
+      }
+      if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
+        pendingSubmitIdemKeyRef.current = null;
+      }
+      setAttemptError(err instanceof Error ? err.message : 'Không thể nộp mã xác nhận hoàn thành.');
+      try {
+        await refreshCatalogAndAttempt(targetSurveyId, seq);
+      } catch (refreshErr) {
+        if (mountedRef.current && seq === reqSeqRef.current
+            && refreshErr instanceof AuthApiError
+            && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
+          onSessionExpiredRef.current();
+        }
+      }
+    } finally {
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setSubmitBusy(false);
+      }
+    }
+  };
+
   const item = mode === 'creator' ? creatorDetail : catalogDetail;
   const badge = item ? STATUS_BADGES[item.status] : null;
   const remainingSlots = item
@@ -557,6 +649,86 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                           Đồng hồ chỉ mang tính hiển thị; thời hạn giữ suất do máy chủ quyết định.
                         </div>
                       </div>
+
+                      <form onSubmit={handleSubmitAttempt} className="pt-2.5 border-t border-indigo-200 space-y-2.5">
+                        <ol className="list-decimal pl-4 space-y-0.5 text-[11px] text-indigo-950">
+                          <li>Sao chép mã <code className="font-mono font-semibold">{activeAttempt.attemptRef}</code> dán vào câu hỏi đầu tiên trên biểu mẫu ngoài.</li>
+                          <li>Hoàn thành đầy đủ biểu mẫu ngoài để nhận <strong>mã xác nhận hoàn thành</strong> ở trang cuối.</li>
+                          <li>Nhập mã đó vào ô bên dưới trước khi hết thời gian giữ suất.</li>
+                        </ol>
+                        <div>
+                          <label htmlFor={codeInputId} className="block font-semibold text-indigo-950 mb-1">
+                            Mã xác nhận hoàn thành (cuối biểu mẫu ngoài)
+                          </label>
+                          <p id={codeHelpId} className="text-[11px] text-amber-900 bg-amber-50 border border-amber-300 rounded-md px-2.5 py-1.5 mb-2">
+                            <strong>Lưu ý:</strong> Đây là mã hiển thị sau khi bạn bấm Gửi biểu mẫu khảo sát — <strong>KHÔNG phải mã OTP 6 số</strong> gửi qua email khi đăng nhập.
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              id={codeInputId}
+                              type="text"
+                              autoComplete="off"
+                              autoCorrect="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              disabled={submitBusy || attemptBusy}
+                              aria-describedby={codeHelpId}
+                              value={completionCodeInput}
+                              onChange={(e) => {
+                                setCompletionCodeInput(e.target.value);
+                                pendingSubmitIdemKeyRef.current = null;
+                              }}
+                              placeholder="VD: AB12CD34EF56"
+                              className="flex-1 min-w-[180px] px-3 py-2 border border-indigo-300 rounded-lg bg-white text-slate-900 font-mono text-xs"
+                            />
+                            <button
+                              type="submit"
+                              disabled={submitBusy || attemptBusy}
+                              aria-busy={submitBusy}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-semibold"
+                            >
+                              <Send className="w-4 h-4" aria-hidden="true" />
+                              <span>{submitBusy ? 'Đang nộp...' : 'Nộp mã xác nhận'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    </div>
+                  ) : submissionResult ? (
+                    <div
+                      role="status"
+                      className={`rounded-xl border p-4 space-y-1.5 ${
+                        submissionResult.tooFastFlag
+                          ? 'border-amber-300 bg-amber-50 text-amber-950'
+                          : 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                      }`}
+                    >
+                      <div className="font-semibold flex items-center gap-2">
+                        {submissionResult.tooFastFlag ? (
+                          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>
+                          {submissionResult.tooFastFlag
+                            ? 'Đã ghi nhận — Chuyển kiểm duyệt thủ công (MANUAL_REVIEW)'
+                            : 'Đã ghi nhận — Chờ người đăng duyệt (PENDING)'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] space-y-0.5 tabular-nums">
+                        <div>
+                          Mã lượt đối chiếu: <code className="font-mono font-bold">{submissionResult.attemptRef}</code>
+                          {' · '}Thời gian thực hiện (server): <strong>{submissionResult.elapsedSeconds}s</strong> (tối thiểu {submissionResult.minDurationSeconds}s).
+                        </div>
+                        <div>
+                          Thưởng mô phỏng chờ duyệt: <strong className="font-mono">{formatVnd(submissionResult.reservedRewardVnd)}</strong> (chưa thể rút cho tới khi được duyệt).
+                        </div>
+                        {submissionResult.tooFastFlag ? (
+                          <div>Do thời gian làm ngắn hơn 50% thời lượng ước tính, phản hồi sẽ được quản trị viên độc lập kiểm tra thay vì tự duyệt 72 giờ.</div>
+                        ) : (
+                          <div>Phản hồi sẽ được tự động duyệt sau 72 giờ nếu không phát sinh tranh chấp hoặc tạm khóa.</div>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div
@@ -726,7 +898,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                   {creatorDetail.secretCompletionCode && (
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
                       <div>
-                        <span className="text-[11px] text-slate-600">Mã xác nhận hoàn thành: </span>
+                        <span className="text-[11px] text-slate-600">Mã xác nhận hoàn thành cuối form (không phải OTP email): </span>
                         <span className="font-mono font-bold text-slate-900">
                           {showSecretCode ? creatorDetail.secretCompletionCode : '••••••••••••'}
                         </span>
@@ -751,6 +923,8 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                       </button>
                     </div>
                   )}
+
+                  <ExternalFormGuidanceCard compact />
                 </div>
               )}
 
