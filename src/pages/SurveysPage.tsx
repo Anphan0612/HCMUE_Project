@@ -26,6 +26,7 @@ import {
   type SurveyDetailModalMode,
 } from '../components/SurveyDetailModal';
 import { CreatorDashboardSection } from '../components/CreatorDashboardSection';
+import { StudentSubmissionHistorySection } from '../components/StudentSubmissionHistorySection';
 import {
   fetchSurveyCatalog,
   type BackendSurvey,
@@ -92,9 +93,10 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
     [setIsCreateModalOpen]
   );
 
-  // Authenticated workspace tabs (S3-05)
-  const [workspaceTab, setWorkspaceTab] = useState<'catalog' | 'creator'>('catalog');
+  // Authenticated workspace tabs (S3-05, S4-03)
+  const [workspaceTab, setWorkspaceTab] = useState<'catalog' | 'creator' | 'history'>('catalog');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [dashboardNotice, setDashboardNotice] = useState<string | null>(null);
   const [draftModalMode, setDraftModalMode] = useState<SurveyDraftModalMode>('create');
   const [draftModalSurvey, setDraftModalSurvey] = useState<BackendSurvey | null>(null);
@@ -502,6 +504,21 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
             >
               Dashboard người đăng
             </button>
+            <button
+              type="button"
+              aria-pressed={workspaceTab === 'history'}
+              onClick={() => {
+                setWorkspaceTab('history');
+                setHistoryRefreshKey((k) => k + 1);
+              }}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
+                workspaceTab === 'history'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Lịch sử của tôi
+            </button>
           </div>
 
           {workspaceTab === 'catalog' ? (
@@ -847,7 +864,7 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                 </>
               )}
             </section>
-          ) : (
+          ) : workspaceTab === 'creator' ? (
             <CreatorDashboardSection
               refreshKey={dashboardRefreshKey}
               notice={dashboardNotice}
@@ -859,6 +876,11 @@ export const SurveysPage: React.FC<SurveysPageProps> = ({
                 setDetailModalMode('creator');
                 setDetailModalSurveyId(id);
               }}
+              onSessionExpired={handleSessionExpired}
+            />
+          ) : (
+            <StudentSubmissionHistorySection
+              refreshKey={historyRefreshKey}
               onSessionExpired={handleSessionExpired}
             />
           )}

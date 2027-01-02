@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ExternalLink,
   Eye,
+  Inbox,
   PauseCircle,
   Pencil,
   PlayCircle,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { AuthApiError } from '../services/auth/authApi';
 import { ExtendDeadlineModal } from './ExtendDeadlineModal';
+import { CreatorSubmissionsModal } from './CreatorSubmissionsModal';
 import {
   cancelSurvey,
   fetchCreatorDashboard,
@@ -148,6 +150,7 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
   const [confirmPauseSurveyId, setConfirmPauseSurveyId] = useState<number | null>(null);
   const [busySurveyId, setBusySurveyId] = useState<number | null>(null);
   const [extendTargetSurvey, setExtendTargetSurvey] = useState<CreatorSurveyDashboardItem | null>(null);
+  const [submissionsSurveyId, setSubmissionsSurveyId] = useState<number | null>(null);
 
   const loadDashboard = useCallback(async () => {
     const seq = ++reqSeqRef.current;
@@ -514,6 +517,16 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
                     <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Chi tiết</span>
                   </button>
+                  {(item.status === 'ACTIVE' || item.status === 'PAUSED' || item.status === 'COMPLETED' || item.status === 'CLOSED') && (
+                    <button
+                      type="button"
+                      onClick={() => setSubmissionsSurveyId(item.id)}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-950 hover:bg-indigo-100 font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Inbox className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Phản hồi</span>
+                    </button>
+                  )}
                   {item.status === 'DRAFT' && (
                     <>
                       <button
@@ -663,6 +676,14 @@ export const CreatorDashboardSection: React.FC<CreatorDashboardSectionProps> = (
           void loadDashboard();
         }}
         onSessionExpired={() => onSessionExpiredRef.current()}
+      />
+      <CreatorSubmissionsModal
+        surveyId={submissionsSurveyId}
+        onClose={() => setSubmissionsSurveyId(null)}
+        onSessionExpired={() => onSessionExpiredRef.current()}
+        onReviewed={() => {
+          void loadDashboard();
+        }}
       />
     </section>
   );

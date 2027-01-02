@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, ClipboardCheck, ExternalLink, History, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Unlock, Users, Wallet, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ClipboardCheck, ExternalLink, History, Lock, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Unlock, Users, Wallet, X } from 'lucide-react';
 import { AuthApiError, AuthSessionUser } from '../services/auth/authApi';
+import { AdminManualSubmissionsTab } from './AdminManualSubmissionsTab';
 import {
   AdminSurveyModerationItem,
   AdminUserSummary,
@@ -30,7 +31,7 @@ interface AdminManagementPanelProps {
   onMfaOrSessionLost: (reason: 'session-expired' | 'mfa-required') => void;
 }
 
-type Tab = 'users' | 'surveys' | 'pricing' | 'ledger' | 'audit' | 'recovery';
+type Tab = 'users' | 'surveys' | 'submissions' | 'pricing' | 'ledger' | 'audit' | 'recovery';
 
 const BPS_DENOMINATOR = BigInt(10000);
 const HALF_BPS = BigInt(5000);
@@ -745,6 +746,18 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
         >
           <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
           Duyệt khảo sát
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'submissions'}
+          onClick={() => handleTabChange('submissions')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+            tab === 'submissions' ? 'bg-indigo-950 text-white' : 'text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+          Kiểm duyệt phản hồi
         </button>
         <button
           type="button"
@@ -1606,6 +1619,15 @@ export const AdminManagementPanel: React.FC<AdminManagementPanelProps> = ({
               </tbody>
             </table>
           </div>
+        )}
+
+        {tab === 'submissions' && (
+          <AdminManualSubmissionsTab
+            currentAdminUserId={sessionUser?.userId ?? null}
+            onApiError={handleApiError}
+            onStatus={setStatusMessage}
+            onError={setErrorMessage}
+          />
         )}
 
         {tab === 'recovery' && (

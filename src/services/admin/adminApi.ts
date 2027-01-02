@@ -419,3 +419,55 @@ export async function rejectAdminSurvey(
   );
   return { data: envelope.data as AdminSurveyModerationItem, message: envelope.message };
 }
+
+export async function fetchAdminSubmissions(params: {
+  surveyId?: number;
+  status?: string;
+  search?: string;
+  page?: number;
+  size?: number;
+} = {}): Promise<PagedResult<import('../survey/surveyApi').SurveySubmissionReviewItem>> {
+  const query = new URLSearchParams();
+  query.set('page', String(params.page ?? 0));
+  query.set('size', String(params.size ?? 20));
+  if (params.surveyId !== undefined) query.set('surveyId', String(params.surveyId));
+  if (params.status?.trim()) query.set('status', params.status.trim());
+  if (params.search?.trim()) query.set('search', params.search.trim());
+
+  const response = await fetch(`/api/admin/submissions?${query.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const envelope = await parseJsonEnvelope<PagedResult<import('../survey/surveyApi').SurveySubmissionReviewItem>>(response);
+  return envelope.data as PagedResult<import('../survey/surveyApi').SurveySubmissionReviewItem>;
+}
+
+export async function approveAdminSubmission(
+  submissionId: number,
+  payload: { reviewNote?: string; idempotencyKey?: string } = {}
+): Promise<{ item: import('../survey/surveyApi').SurveySubmissionReviewItem; message: string }> {
+  const envelope = await requestWithCsrf<import('../survey/surveyApi').SurveySubmissionReviewItem>(
+    'POST',
+    `/api/admin/submissions/${submissionId}/approve`,
+    payload
+  );
+  return {
+    item: envelope.data as import('../survey/surveyApi').SurveySubmissionReviewItem,
+    message: envelope.message,
+  };
+}
+
+export async function rejectAdminSubmission(
+  submissionId: number,
+  payload: { reasonCode: import('../survey/surveyApi').RejectionReasonCode; reason: string; idempotencyKey?: string }
+): Promise<{ item: import('../survey/surveyApi').SurveySubmissionReviewItem; message: string }> {
+  const envelope = await requestWithCsrf<import('../survey/surveyApi').SurveySubmissionReviewItem>(
+    'POST',
+    `/api/admin/submissions/${submissionId}/reject`,
+    payload
+  );
+  return {
+    item: envelope.data as import('../survey/surveyApi').SurveySubmissionReviewItem,
+    message: envelope.message,
+  };
+}
