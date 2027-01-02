@@ -37,4 +37,4 @@ Additive only (`V1`–`V13` untouched):
 ## 6. Verification
 - `SurveyAttemptSubmissionPostgreSqlIT` (PostgreSQL 16): valid `PENDING` + `JP` ledger + idempotent replay + `IDEMPOTENCY_CONFLICT` + occupied-slot accounting + secret redaction; `TOO_FAST` -> `MANUAL_REVIEW` + `PAUSED` survey active-attempt submit; format pre-check + persistent 4-wrong/5th-right vs 5th-wrong `ATT_CODE_LOCKED` + hold release + negative auth/MFA/CSRF/IDOR/expired/abandoned guards.
 - `LedgerServiceGateBTest`: verifies `moveAttemptReserveToStudentPending` fails closed (`403 SIMULATED_MODE_REQUIRED`) in `REAL` mode.
-- Local `fe-typecheck`, `npm.cmd run lint`, `npm.cmd run build`, **7/7 GitHub PR checks PASS**, Senior Staff PR Review `APPROVE` + Vietnamese PR comment.
+- Local `fe-typecheck`, `npm.cmd run lint`, `npm.cmd run build`; GitHub Actions CI & independent PR review tracked on the Pull Request.

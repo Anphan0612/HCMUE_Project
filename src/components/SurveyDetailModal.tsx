@@ -130,6 +130,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
   const [showSecretCode, setShowSecretCode] = useState(false);
   const codeInputId = useId();
   const codeHelpId = useId();
+  const attemptErrorId = useId();
   const mountedRef = useRef(true);
   const pendingIdemKeyRef = useRef<string | null>(null);
   const pendingSubmitIdemKeyRef = useRef<string | null>(null);
@@ -256,16 +257,52 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
     return () => window.clearInterval(timer);
   }, [activeAttempt, serverOffsetMs]);
 
-  const refreshCatalogAndAttempt = async (targetSurveyId: number, seq: number) => {
-    const [detail, lookup] = await Promise.all([
+  const clearActiveAttemptState = () => {
+    setActiveLookup((prev) =>
+      prev
+        ? { ...prev, hasActiveAttempt: false, attempt: null }
+        : null
+    );
+  };
+
+  const refreshCatalogAndAttempt = async (
+    targetSurveyId: number,
+    seq: number,
+    allowPaused403 = false
+  ) => {
+    const [detailResult, lookupResult] = await Promise.allSettled([
       fetchSurveyDetail(targetSurveyId),
       fetchActiveSurveyAttempt(targetSurveyId),
     ]);
     if (!mountedRef.current || seq !== reqSeqRef.current) return;
-    setCatalogDetail(detail);
-    setActiveLookup(lookup);
-    const serverMs = Date.parse(lookup.serverNow);
-    setServerOffsetMs(Number.isNaN(serverMs) ? 0 : serverMs - Date.now());
+
+    if (lookupResult.status === 'fulfilled') {
+      setActiveLookup(lookupResult.value);
+      const serverMs = Date.parse(lookupResult.value.serverNow);
+      setServerOffsetMs(Number.isNaN(serverMs) ? 0 : serverMs - Date.now());
+    } else if (
+      lookupResult.reason instanceof AuthApiError
+      && (lookupResult.reason.status === 401 || lookupResult.reason.errorCode === 'MFA_REQUIRED')
+    ) {
+      throw lookupResult.reason;
+    }
+
+    if (detailResult.status === 'fulfilled') {
+      setCatalogDetail(detailResult.value);
+    } else {
+      const err = detailResult.reason;
+      if (err instanceof AuthApiError && (err.status === 401 || err.errorCode === 'MFA_REQUIRED')) {
+        throw err;
+      }
+      if (allowPaused403 && err instanceof AuthApiError && err.status === 403) {
+        return;
+      }
+      throw err;
+    }
+
+    if (lookupResult.status === 'rejected') {
+      throw lookupResult.reason;
+    }
   };
 
   const handleStartAttempt = async () => {
@@ -338,9 +375,11 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       const { message } = await abandonSurveyAttempt(targetSurveyId, targetAttemptId);
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       pendingIdemKeyRef.current = null;
+      pendingSubmitIdemKeyRef.current = null;
+      clearActiveAttemptState();
       setAttemptNotice(message);
       try {
-        await refreshCatalogAndAttempt(targetSurveyId, seq);
+        await refreshCatalogAndAttempt(targetSurveyId, seq, true);
       } catch (refreshErr) {
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
@@ -359,9 +398,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
         onSessionExpiredRef.current();
         return;
       }
+      if (err instanceof AuthApiError && err.errorCode === 'ATTEMPT_EXPIRED') {
+        clearActiveAttemptState();
+      }
       setAttemptError(err instanceof Error ? err.message : 'Không thể hủy lượt làm.');
       try {
-        await refreshCatalogAndAttempt(targetSurveyId, seq);
+        await refreshCatalogAndAttempt(targetSurveyId, seq, true);
       } catch (refreshErr) {
         if (mountedRef.current && seq === reqSeqRef.current
             && refreshErr instanceof AuthApiError
@@ -414,11 +456,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       );
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       pendingSubmitIdemKeyRef.current = null;
+      clearActiveAttemptState();
       setSubmissionResult(submission);
       setCompletionCodeInput('');
       setAttemptNotice(message);
       try {
-        await refreshCatalogAndAttempt(targetSurveyId, seq);
+        await refreshCatalogAndAttempt(targetSurveyId, seq, true);
       } catch (refreshErr) {
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         if (refreshErr instanceof AuthApiError && (refreshErr.status === 401 || refreshErr.errorCode === 'MFA_REQUIRED')) {
@@ -440,9 +483,15 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
       if (err instanceof AuthApiError && err.status >= 400 && err.status < 500) {
         pendingSubmitIdemKeyRef.current = null;
       }
+      if (
+        err instanceof AuthApiError
+        && (err.errorCode === 'PARTICIPATION_CODE_LOCKED' || err.errorCode === 'ATTEMPT_EXPIRED')
+      ) {
+        clearActiveAttemptState();
+      }
       setAttemptError(err instanceof Error ? err.message : 'Không thể nộp mã xác nhận hoàn thành.');
       try {
-        await refreshCatalogAndAttempt(targetSurveyId, seq);
+        await refreshCatalogAndAttempt(targetSurveyId, seq, true);
       } catch (refreshErr) {
         if (mountedRef.current && seq === reqSeqRef.current
             && refreshErr instanceof AuthApiError
@@ -590,7 +639,7 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
               {mode === 'catalog' && catalogDetail && (
                 <div className="space-y-3">
                   {attemptError && (
-                    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900">
+                    <div id={attemptErrorId} role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900">
                       {attemptError}
                     </div>
                   )}
@@ -672,10 +721,12 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                               autoCapitalize="none"
                               spellCheck={false}
                               disabled={submitBusy || attemptBusy}
-                              aria-describedby={codeHelpId}
+                              aria-invalid={Boolean(attemptError)}
+                              aria-describedby={attemptError ? `${codeHelpId} ${attemptErrorId}` : codeHelpId}
                               value={completionCodeInput}
                               onChange={(e) => {
                                 setCompletionCodeInput(e.target.value);
+                                if (attemptError) setAttemptError(null);
                                 pendingSubmitIdemKeyRef.current = null;
                               }}
                               placeholder="VD: AB12CD34EF56"
@@ -726,7 +777,13 @@ export const SurveyDetailModal: React.FC<SurveyDetailModalProps> = ({
                         {submissionResult.tooFastFlag ? (
                           <div>Do thời gian làm ngắn hơn 50% thời lượng ước tính, phản hồi sẽ được quản trị viên độc lập kiểm tra thay vì tự duyệt 72 giờ.</div>
                         ) : (
-                          <div>Phản hồi sẽ được tự động duyệt sau 72 giờ nếu không phát sinh tranh chấp hoặc tạm khóa.</div>
+                          <div>
+                            Phản hồi sẽ được tự động duyệt sau 72 giờ
+                            {submissionResult.autoApproveDueAt
+                              ? ` (dự kiến: ${formatDateTime(submissionResult.autoApproveDueAt)})`
+                              : ''}{' '}
+                            nếu không phát sinh tranh chấp hoặc tạm khóa.
+                          </div>
                         )}
                       </div>
                     </div>

@@ -108,7 +108,7 @@ class SurveyAttemptSubmissionPostgreSqlIT {
         jdbc.update("DELETE FROM auth_sessions");
         jdbc.update("DELETE FROM otp_rate_limit_events");
         jdbc.update("DELETE FROM otps");
-        jdbc.execute("TRUNCATE TABLE submissions, attempts, participations, ledger_entries, ledger_journals, wallet_holds, transactions, surveys, wallets RESTART IDENTITY CASCADE");
+        jdbc.execute("TRUNCATE TABLE attempt_code_idempotency, submissions, attempts, participations, ledger_entries, ledger_journals, wallet_holds, transactions, surveys, wallets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM research_groups");
         jdbc.update("DELETE FROM pricing_configs WHERE version > 1");
         jdbc.update("UPDATE pricing_configs SET is_active = TRUE WHERE version = 1");
@@ -350,8 +350,9 @@ class SurveyAttemptSubmissionPostgreSqlIT {
         // Submission stores [VERIFIED] placeholder only (no plaintext secret)
         assertThat(jdbc.queryForObject("SELECT completion_code FROM submissions WHERE id = ?", String.class, submissionId))
                 .isEqualTo("[VERIFIED]");
+        // Survey started with HOLD_TOTAL (50,000) pending_balance; SQL only lowered hold remaining_vnd to V1_PRICE (5,000)
         assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, creator.getId()))
-                .isZero();
+                .isEqualTo(HOLD_TOTAL - V1_PRICE);
         assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, student.getId()))
                 .isEqualTo(V1_REWARD);
         assertThat(jdbc.queryForObject("SELECT available_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, student.getId()))
@@ -377,12 +378,12 @@ class SurveyAttemptSubmissionPostgreSqlIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SURVEY_FULL"));
 
-        // Idempotent replay with same key & code returns exact same submission without incrementing code counter
+        // Idempotent replay with same key & code (case-insensitive) returns exact same submission without incrementing code counter
         mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + attemptId + "/submit")
                         .cookie(xsrf, studentSession)
                         .header("X-XSRF-TOKEN", xsrf.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"completionCode\":\"" + SECRET_CODE + "\",\"idempotencyKey\":\"sub-ok-1\"}"))
+                        .content("{\"completionCode\":\"" + SECRET_CODE.toLowerCase() + "\",\"idempotencyKey\":\"sub-ok-1\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.submissionId").value(submissionId))
                 .andExpect(jsonPath("$.data.codeAttemptsUsed").value(1));
@@ -458,6 +459,10 @@ class SurveyAttemptSubmissionPostgreSqlIT {
 
         assertThat(jdbc.queryForObject("SELECT pending_balance FROM wallets WHERE user_id = ? AND book_code = 'SIMULATED'", Long.class, student.getId()))
                 .isEqualTo(V1_REWARD);
+        // Once attempt transitions to ATT_SUBMITTED, PAUSED survey detail is no longer visible to student (M-01 backend check)
+        mvc.perform(get("/api/surveys/" + surveyId).cookie(studentSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
         assertNoSecretLeakInAuditLogs();
         assertGlobalLedgerBalanced();
     }
@@ -536,8 +541,35 @@ class SurveyAttemptSubmissionPostgreSqlIT {
         assertThat(jdbc.queryForObject("SELECT code_attempts_used FROM participations WHERE survey_id = ? AND student_id = ?", Integer.class, surveyId, lockStudent.getId()))
                 .isZero();
 
-        // 4 wrong valid-format codes persist counter (NOT rolled back on HTTP 400)
-        for (int i = 1; i <= 4; i++) {
+        // M-02: Wrong-code submit with idempotencyKey replays without burning extra tries; different code -> 409 IDEMPOTENCY_CONFLICT
+        mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + att1 + "/submit")
+                        .cookie(xsrf, lockStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"completionCode\":\"WRONG-CODE-01\",\"idempotencyKey\":\"wrong-idem-1\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_COMPLETION_CODE"));
+        assertThat(jdbc.queryForObject("SELECT code_attempts_used FROM participations WHERE survey_id = ? AND student_id = ?", Integer.class, surveyId, lockStudent.getId()))
+                .isEqualTo(1);
+        mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + att1 + "/submit")
+                        .cookie(xsrf, lockStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"completionCode\":\"WRONG-CODE-01\",\"idempotencyKey\":\"wrong-idem-1\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_COMPLETION_CODE"));
+        assertThat(jdbc.queryForObject("SELECT code_attempts_used FROM participations WHERE survey_id = ? AND student_id = ?", Integer.class, surveyId, lockStudent.getId()))
+                .isEqualTo(1);
+        mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + att1 + "/submit")
+                        .cookie(xsrf, lockStudentSession)
+                        .header("X-XSRF-TOKEN", xsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"completionCode\":\"WRONG-DIFF-99\",\"idempotencyKey\":\"wrong-idem-1\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("IDEMPOTENCY_CONFLICT"));
+
+        // Remaining 3 wrong valid-format codes persist counter (total 4/5, NOT rolled back on HTTP 400)
+        for (int i = 2; i <= 4; i++) {
             mvc.perform(post("/api/surveys/" + surveyId + "/attempts/" + att1 + "/submit")
                             .cookie(xsrf, lockStudentSession)
                             .header("X-XSRF-TOKEN", xsrf.getValue())

@@ -79,6 +79,9 @@ public class AttemptSubmissionTxService {
         this.policy = policy;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        if (hmacSecret == null || hmacSecret.isBlank()) {
+            throw new IllegalStateException("app.auth.session-hmac-secret must not be blank");
+        }
         this.hmacSecret = hmacSecret;
     }
 
@@ -110,7 +113,7 @@ public class AttemptSubmissionTxService {
             );
         }
         String normalizedUpperCode = normalizedCode.toUpperCase(Locale.ROOT);
-        String requestFingerprint = computeHmacHex(surveyId + "|" + attemptId + "|" + normalizedUpperCode);
+        String requestFingerprint = computeHmacHex("ATTEMPT-SUBMIT-IDEM-V1|" + surveyId + "|" + attemptId + "|" + normalizedUpperCode);
 
         // Canonical lock order: surveys -> attempts -> participations -> wallets (id ASC) -> wallet_holds
         Survey survey = surveyRepository.findByIdForUpdate(surveyId)
@@ -158,7 +161,7 @@ public class AttemptSubmissionTxService {
 
         Instant opNow = policy.getDbNowMicros();
 
-        // Idempotent replay check before state guards
+        // Idempotent replay check before state guards (covers both valid submissions and wrong-code/lockout outcomes)
         if (idempotencyKey != null) {
             List<Map<String, Object>> existingSub = jdbcTemplate.queryForList(
                     """
@@ -181,6 +184,36 @@ public class AttemptSubmissionTxService {
                 }
                 long existingSubId = ((Number) existingSub.get(0).get("id")).longValue();
                 return new Submitted(loadSubmissionResponse(existingSubId, survey.getTitle(), opNow));
+            }
+
+            List<Map<String, Object>> existingCodeOutcome = jdbcTemplate.queryForList(
+                    """
+                    SELECT request_fingerprint, outcome, attempts_used, attempts_remaining, allowed_attempts
+                    FROM attempt_code_idempotency
+                    WHERE student_id = ? AND attempt_id = ? AND idempotency_key = ?
+                    """,
+                    studentId,
+                    attemptId,
+                    idempotencyKey
+            );
+            if (!existingCodeOutcome.isEmpty()) {
+                Map<String, Object> prev = existingCodeOutcome.get(0);
+                String storedFingerprint = (String) prev.get("request_fingerprint");
+                if (storedFingerprint == null || !constantTimeEqualsHex(storedFingerprint, requestFingerprint)) {
+                    throw new BusinessException(
+                            "Khóa chống lặp (idempotencyKey) đã được dùng với mã xác nhận khác.",
+                            HttpStatus.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT"
+                    );
+                }
+                String outcome = (String) prev.get("outcome");
+                int used = ((Number) prev.get("attempts_used")).intValue();
+                int remaining = ((Number) prev.get("attempts_remaining")).intValue();
+                int allowed = ((Number) prev.get("allowed_attempts")).intValue();
+                if ("CODE_LOCKED".equals(outcome)) {
+                    return new CodeLocked(used, allowed);
+                }
+                return new WrongCode(used, remaining, allowed);
             }
         }
 
@@ -343,6 +376,24 @@ public class AttemptSubmissionTxService {
                         clientIp,
                         toJson(meta)
                 );
+                if (idempotencyKey != null) {
+                    jdbcTemplate.update(
+                            """
+                            INSERT INTO attempt_code_idempotency (
+                                student_id, attempt_id, idempotency_key, request_fingerprint,
+                                outcome, attempts_used, attempts_remaining, allowed_attempts, created_at
+                            )
+                            VALUES (?, ?, ?, ?, 'CODE_LOCKED', ?, 0, ?, ?)
+                            """,
+                            studentId,
+                            attemptId,
+                            idempotencyKey,
+                            requestFingerprint,
+                            nextUsed,
+                            allowedCodeAttempts,
+                            Timestamp.from(opNow)
+                    );
+                }
                 return new CodeLocked(nextUsed, allowedCodeAttempts);
             }
 
@@ -375,18 +426,29 @@ public class AttemptSubmissionTxService {
                     clientIp,
                     toJson(meta)
             );
+            if (idempotencyKey != null) {
+                jdbcTemplate.update(
+                        """
+                        INSERT INTO attempt_code_idempotency (
+                            student_id, attempt_id, idempotency_key, request_fingerprint,
+                            outcome, attempts_used, attempts_remaining, allowed_attempts, created_at
+                        )
+                        VALUES (?, ?, ?, ?, 'WRONG_CODE', ?, ?, ?, ?)
+                        """,
+                        studentId,
+                        attemptId,
+                        idempotencyKey,
+                        requestFingerprint,
+                        nextUsed,
+                        allowedCodeAttempts - nextUsed,
+                        allowedCodeAttempts,
+                        Timestamp.from(opNow)
+                );
+            }
             return new WrongCode(nextUsed, allowedCodeAttempts - nextUsed, allowedCodeAttempts);
         }
 
-        // Valid code path: consume try, compute authoritative server elapsed duration, route TOO_FAST to MANUAL_REVIEW
-        int nextUsed = codeAttemptsUsed + 1;
-        jdbcTemplate.update(
-                "UPDATE participations SET code_attempts_used = ?, updated_at = ? WHERE id = ?",
-                nextUsed,
-                Timestamp.from(opNow),
-                participationId
-        );
-
+        // Valid code path: compute authoritative server elapsed duration, route TOO_FAST to MANUAL_REVIEW
         long elapsedLong = Math.max(0L, Duration.between(startedAt, opNow).getSeconds());
         int elapsedSeconds = (int) Math.min(Integer.MAX_VALUE, elapsedLong);
         boolean tooFast = elapsedSeconds < minDurationSeconds;
@@ -412,6 +474,15 @@ public class AttemptSubmissionTxService {
         if (submittedRows != 1) {
             return new ExpiredOnSubmit();
         }
+
+        // Increment code_attempts_used strictly AFTER attempts CAS succeeds (m-01)
+        int nextUsed = codeAttemptsUsed + 1;
+        jdbcTemplate.update(
+                "UPDATE participations SET code_attempts_used = ?, updated_at = ? WHERE id = ?",
+                nextUsed,
+                Timestamp.from(opNow),
+                participationId
+        );
 
         if (startJournalId == null) {
             throw new IllegalStateException("Cannot submit reserved attempt #" + attemptId + " with null start_journal_id");

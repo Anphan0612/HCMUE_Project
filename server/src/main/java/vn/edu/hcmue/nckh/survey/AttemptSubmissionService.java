@@ -1,5 +1,7 @@
 package vn.edu.hcmue.nckh.survey;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import vn.edu.hcmue.nckh.common.exception.BusinessException;
@@ -13,6 +15,8 @@ import vn.edu.hcmue.nckh.survey.dto.SubmitAttemptRequest;
  */
 @Service
 public class AttemptSubmissionService {
+
+    private static final Logger log = LoggerFactory.getLogger(AttemptSubmissionService.class);
 
     private final AttemptExpiryService attemptExpiryService;
     private final AttemptSubmissionTxService attemptSubmissionTxService;
@@ -55,7 +59,11 @@ public class AttemptSubmissionService {
                     "PARTICIPATION_CODE_LOCKED"
             );
         }
-        attemptExpiryService.expireSingleAttempt(attemptId);
+        try {
+            attemptExpiryService.expireSingleAttempt(attemptId);
+        } catch (Exception ex) {
+            log.warn("Post-submit expiry cleanup deferred for attempt #{}: {}", attemptId, ex.getMessage());
+        }
         throw new BusinessException(
                 "Lượt làm đã quá thời hạn giữ suất nên không thể nộp mã.",
                 HttpStatus.CONFLICT,
